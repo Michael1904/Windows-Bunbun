@@ -21,7 +21,7 @@ struct Vert { pos: vec4f, nor: vec4f };
 
 @compute @workgroup_size(256) fn gather(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= R.y) { return; }
-  let i = R.x + g.x; let v = verts[i]; let d = P.dir.xyz;
+  let i = g.x; let v = verts[i]; let d = P.dir.xyz;
   let c = dot(v.nor.xyz, d);
   if (c <= 0.) { return; }
   let q = P.vp * vec4f(v.pos.xyz + v.nor.xyz * .5 + d * .25, 1.); let uv = q.xy * vec2f(.5, -.5) + .5;
@@ -33,6 +33,19 @@ struct Vert { pos: vec4f, nor: vec4f };
 }
 @compute @workgroup_size(256) fn store(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= R.y) { return; }
-  let i = R.x + g.x; let a = sum[i * 2u]; let b = sum[i * 2u + 1u];
-  packed[i] = vec4u(pack2x16float(a.xy), pack2x16float(a.zw), pack2x16float(b.xy), pack2x16float(b.zw));
+  let i = g.x; var a = sum[i * 2u]; var b = sum[i * 2u + 1u];
+  // Вузли столу під предметами темні й на краю дали б зубчики: беремо світло відкритих сусідів.
+  let open = sum[0].w * .3;
+  if (g.x > 0u && g.x <= R.z * R.w && a.w < open) {
+    let at = vec2i(i32((g.x - 1u) % R.z), i32((g.x - 1u) / R.z)); var sa = vec4f(0.); var sb = vec4f(0.); var w = 0.;
+    for (var y = -4; y <= 4; y++) { for (var x = -4; x <= 4; x++) {
+      let p = at + vec2i(x, y);
+      if (any(p < vec2i(0)) || p.x >= i32(R.z) || p.y >= i32(R.w)) { continue; }
+      let j = (1u + u32(p.y) * R.z + u32(p.x)) * 2u;
+      if (sum[j].w < open) { continue; }
+      let k = 1. / pow(f32(x * x + y * y), 1.5); sa += sum[j] * k; sb += sum[j + 1u] * k; w += k;
+    } }
+    if (w > 0.) { a = sa / w; b = sb / w; }
+  }
+  packed[R.x + i] = vec4u(pack2x16float(a.xy), pack2x16float(a.zw), pack2x16float(b.xy), pack2x16float(b.zw));
 }

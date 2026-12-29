@@ -234,7 +234,7 @@ pub fn mouse(meshes: &mut Vec<Geo>, logo: Vec4) -> Mouse {
     let half = 4.7f32;
     let gloss = Part { color: rgb("#0c0d10"), rough: 0.1, shadow: false, ..Default::default() };
     b.add(sheet(12, 90, Opt::default(), |u, v| { let z = lerp(-58.0, -3.5, v); let r = if z > -3.5 - half { (half * half - (z + 3.5 + half).powi(2)).max(0.0).sqrt() } else { half }; shell(angle_at(lerp(-r, r, u), z), z, 0.22) }), gloss.clone());
-    b.add(sheet(12, 8, FLIP, |u, v| { let p = shell(angle_at(lerp(-half, half, u), -58.0), -58.0, 0.22); vec3(p.x, lerp(p.y, 2.0, v), p.z - 0.22 + (v * PI / 2.0).sin() * 4.6) }), gloss);
+    b.add(sheet(12, 8, FLIP, |u, v| { let p = shell(angle_at(lerp(-half, half, u), -58.0), -58.0, 0.22); vec3(p.x, lerp(p.y, 2.0, v), p.z - 0.22 * (v * 6.0).min(1.0) + (v * PI / 2.0).sin() * 4.6) }), gloss);
     let wheel_y = shell(PI / 2.0, -35.0, 0.0).y - 6.2;
     let wheel = b.add(sheet(384, 18, BOTH, |u, v| {
         let (t, s) = (u * TAU, (v - 0.5) * 2.0);

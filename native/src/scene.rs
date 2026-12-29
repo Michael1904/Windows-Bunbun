@@ -39,6 +39,7 @@ pub struct Scene {
     zones: Vec<Geo>,
     splats: Vec<Vec<(usize, f32)>>,
     fx: Effects,
+    pub look: (String, String),
     down: HashMap<u8, (bool, f32)>,
     drag: [f32; 2],
     orbit: [f32; 2],
@@ -68,7 +69,7 @@ pub struct Scene {
 fn place(x: f32, y: f32, z: f32, ry: f32, rx: f32) -> Mat4 { Mat4::from_translation(vec3(x, y, z)) * Mat4::from_rotation_y(ry) * Mat4::from_rotation_x(rx) }
 
 /// Стіл: дрібна сітка під предметами, щоб запечена тінь була гладкою, далі рідка.
-fn floor() -> Geo {
+fn floor() -> (Geo, (u32, u32)) {
     let axis = |a: f32, b: f32| -> Vec<f32> {
         let mut v: Vec<f32> = (0..=((b - a) / 2.0) as usize).map(|i| a + i as f32 * 2.0).collect();
         let (mut s, mut x) = (2.0, *v.last().unwrap());
@@ -79,14 +80,15 @@ fn floor() -> Geo {
     };
     let (x, z) = (axis(-250.0, 320.0), axis(-310.0, 170.0));
     let (nx, nz) = (x.len() - 1, z.len() - 1);
-    geom::sheet(nx, nz, Opt { wrap: false, flip: true }, |u, v| vec3(x[(u * nx as f32).round() as usize], 0.0, z[(v * nz as f32).round() as usize]))
+    (geom::sheet(nx, nz, Opt { wrap: false, flip: true }, |u, v| vec3(x[(u * nx as f32).round() as usize], 0.0, z[(v * nz as f32).round() as usize])), (nx as u32 + 1, nz as u32 + 1))
 }
 
 impl Scene {
-    pub fn new(dev: &wgpu::Device, queue: &wgpu::Queue, out: wgpu::TextureFormat) -> (Self, Renderer) {
+    pub fn new(dev: &wgpu::Device, queue: &wgpu::Queue, out: wgpu::TextureFormat, low: bool) -> (Self, Renderer) {
         const TILT: f32 = 0.085;
         let base = [Mat4::IDENTITY, place(0.0, 15.0 + TILT.sin() * FRAME.z / 2.0, 0.0, 0.0, TILT), place(228.0, 1.2, 18.0, -0.16, 0.0), place(-92.0, 0.0, -190.0, 0.42, 0.0)];
-        let mut meshes = vec![floor()];
+        let (table, grid) = floor();
+        let mut meshes = vec![table];
         let mut kb = models::keyboard(&mut meshes);
         let mouse = models::mouse(&mut meshes, kb.atlas.logo);
         let head = models::headset(&mut meshes);
@@ -102,7 +104,7 @@ impl Scene {
         let sets = vec![set(&[1, 2, 3], vec3(30.0, 60.0, -60.0), 330.0), set(&[1], vec3(0.0, 10.0, 0.0), 185.0), set(&[2], vec3(228.0, 15.0, 18.0), 75.0), set(&[3], vec3(-92.0, 95.0, -190.0), 150.0)];
         let atlas = std::mem::replace(&mut kb.atlas, crate::caps::Atlas { pixels: vec![], keys: HashMap::new(), frame: Vec4::ZERO, logo: Vec4::ZERO });
         // Кабель видно лише на сторінці клавіатури, тож у спільне світло він не входить.
-        let r = Renderer::new(dev, queue, out, &meshes, &parts, &models, atlas, sets, BG.map(render::untone));
+        let r = Renderer::new(dev, queue, out, &meshes, &parts, &models, atlas, sets, grid, BG.map(render::untone), low);
         let zones = mouse.zones.iter().map(|z| std::mem::take(&mut meshes[mouse.dev.parts[*z].mesh])).collect();
         let (w, h) = render::GLOW;
         let splats = KEYS.iter().map(|k| {
@@ -118,12 +120,13 @@ impl Scene {
             list
         }).collect();
         let light = Light { effect: 16, brightness: 9, speed: 2, slot: 7, reverse: false, color: Vec3::ONE, strip: Strip { mode: 1, color: 0, brightness: 4, speed: 1 } };
-        let mut me = Self { parts, models, base, group, offsets, kb, mouse, head, zones, splats, fx: Effects::default(), down: HashMap::new(), drag: [0.0; 2], orbit: [0.0; 2], cam: None, shot: Shot::Overview, night: false, dusk: 0.0, light, colors: HashMap::new(), tints: HashMap::new(), asleep: [false; 3], wired: true, hover: None, selected: None, pickable: false, stage: [0.0, 0.0, 1.0, 1.0], size: (1.0, 1.0), t: 0.0, dirty: true, glow: vec![Vec3::ZERO; w * h], eye: Vec3::ZERO, proj: Mat4::IDENTITY, view: Mat4::IDENTITY };
+        let mut me = Self { parts, models, base, group, offsets, kb, mouse, head, zones, splats, fx: Effects::default(), look: Default::default(), down: HashMap::new(), drag: [0.0; 2], orbit: [0.0; 2], cam: None, shot: Shot::Overview, night: false, dusk: 0.0, light, colors: HashMap::new(), tints: HashMap::new(), asleep: [false; 3], wired: true, hover: None, selected: None, pickable: false, stage: [0.0, 0.0, 1.0, 1.0], size: (1.0, 1.0), t: 0.0, dirty: true, glow: vec![Vec3::ZERO; w * h], eye: Vec3::ZERO, proj: Mat4::IDENTITY, view: Mat4::IDENTITY };
         me.looks("black", "white");
         (me, r)
     }
 
     pub fn looks(&mut self, m: &str, h: &str) {
+        self.look = (m.into(), h.into());
         let look = MOUSE_LOOKS.iter().find(|l| l.0 == m).unwrap_or(&MOUSE_LOOKS[0]);
         let (body, dark) = (rgb(look.2), look.0 == "black");
         let [shell, cloth, accent] = HEAD_LOOKS.iter().find(|l| l.0 == h).unwrap_or(&HEAD_LOOKS[0]).2.map(rgb);
@@ -171,7 +174,7 @@ impl Scene {
     pub fn jump(&mut self) { self.cam = None; self.dusk = self.night as u8 as f32; self.orbit = self.drag; }
 
     /// Повертає true, якщо потрібен ще кадр.
-    pub fn frame(&mut self, dt: f32, size: (u32, u32), r: &mut Renderer, e: &mut wgpu::CommandEncoder, out: &wgpu::TextureView) -> bool {
+    pub fn frame(&mut self, dt: f32, size: (u32, u32), r: &mut Renderer, e: &mut wgpu::CommandEncoder) -> bool {
         self.size = (size.0 as f32, size.1 as f32);
         self.t = (self.t + dt) % 192.0;
         let mut live = false;
@@ -234,7 +237,7 @@ impl Scene {
         // Перспектива зі зсувом центра кадру.
         self.proj = Mat4::from_cols(Vec4::new(t * self.size.1 / self.size.0, 0., 0., 0.), Vec4::new(0., t, 0., 0.), Vec4::new(-c.sx, -c.sy, far / (near - far), -1.0), Vec4::new(0., 0., near * far / (near - far), 0.));
         self.view = look(self.eye, c.at);
-        r.render(e, out, size, &Frame { set, parts: &self.parts, models: &self.models, vp: self.proj * self.view, eye: self.eye, light: vec3(-0.5, 0.95, -0.28).normalize(), kb: self.base[1], night: self.dusk, glow: &self.glow, glow_amount: if kb_on { 1.0 } else { 0.0 } });
+        r.render(e, size, &Frame { set, parts: &self.parts, models: &self.models, vp: self.proj * self.view, eye: self.eye, light: vec3(-0.5, 0.95, -0.28).normalize(), kb: self.base[1], night: self.dusk, glow: &self.glow, glow_amount: if kb_on { 1.0 } else { 0.0 } });
         live
     }
 

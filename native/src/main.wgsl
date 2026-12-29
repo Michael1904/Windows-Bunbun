@@ -17,6 +17,7 @@ struct Inst { model: mat4x4f, color: vec4f, emit: vec4f, hi: vec4f, tint: vec4f,
 
 const GROUND = 1u; const TEX = 2u; const MASK = 4u; const GLOW = 8u;
 const RANGE = 2000.;
+const NEAR = 14; const TAPS = 28;
 
 struct V { @builtin(position) clip: vec4f, @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) uv: vec2f, @location(3) local: vec3f, @location(4) sky: vec4f, @location(5) @interpolate(flat) id: u32 };
 
@@ -43,8 +44,8 @@ fn key_shadow(pos: vec3f, n: vec3f, frag: vec2f) -> f32 {
   if (any(uv < vec2f(0.)) || any(uv > vec2f(1.))) { return 1.; }
   let mm = .5 / F.a.z; let a = ign(frag) * 6.2831853; let size = vec2f(textureDimensions(shadow_map));
   var z = 0.; var c = 0.;
-  for (var i = 0; i < 14; i++) {
-    let t = uv + disk(i, 14., a) * 9. * mm;
+  for (var i = 0; i < NEAR; i++) {
+    let t = uv + disk(i, f32(NEAR), a) * 9. * mm;
     let s = textureLoad(shadow_map, vec2i(clamp(t, vec2f(0.), vec2f(.9999)) * size), 0);
     if (s < q.z - .0005) { z += s; c += 1.; }
   }
@@ -53,8 +54,8 @@ fn key_shadow(pos: vec3f, n: vec3f, frag: vec2f) -> f32 {
   let rad = clamp(gap * .13, .3, 16.);
   let bias = .00012 + rad * .00016;
   var s = 0.;
-  for (var i = 0; i < 28; i++) { s += textureSampleCompareLevel(shadow_map, cmp, uv + disk(i, 28., a + 1.) * rad * mm, q.z - bias); }
-  return s / 28.;
+  for (var i = 0; i < TAPS; i++) { s += textureSampleCompareLevel(shadow_map, cmp, uv + disk(i, f32(TAPS), a + 1.) * rad * mm, q.z - bias); }
+  return s / f32(TAPS);
 }
 
 fn hash(p: vec3f) -> f32 { var q = fract(p * .1031); q += dot(q, q.zyx + 31.32); return fract((q.x + q.y) * q.z); }

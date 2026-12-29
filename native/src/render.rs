@@ -41,7 +41,7 @@ pub struct Renderer {
     main_bg: BindGroup, depth_bg: BindGroup, shadow: TextureView, glow: Texture,
     opaque: RenderPipeline, masked: RenderPipeline, blend: RenderPipeline, depth: RenderPipeline, depth_mask: RenderPipeline,
     bright: RenderPipeline, down: RenderPipeline, up: RenderPipeline, last: RenderPipeline, post_bgl: BindGroupLayout, linear: Sampler,
-    target: Option<Target>, hdr: TextureFormat,
+    target: Option<Target>, hdr: TextureFormat, scale: f32,
 }
 
 /// Обернена до кривої tone() з post.wgsl: яка яскравість стане цим кольором на екрані.
@@ -74,8 +74,11 @@ fn upload(q: &Queue, t: &Texture, mip: u32, w: u32, h: u32, bpp: u32, data: &[u8
 fn buffer(dev: &Device, q: &Queue, data: &[u8], usage: BufferUsages) -> Buffer {
     let b = dev.create_buffer(&BufferDescriptor { label: None, size: (data.len() as u64).next_multiple_of(16), usage: usage | BufferUsages::COPY_DST, mapped_at_creation: false });
     q.write_buffer(&b, 0, data);
+    flush(dev, q);
     b
 }
+/// Відправляє й чекає, щоб тимчасові буфери звільнилися одразу, а не накопичувалися до кінця запуску.
+fn flush(dev: &Device, q: &Queue) { q.submit([]); let _ = dev.poll(PollType::wait_indefinitely()); }
 fn empty(dev: &Device, size: u64, usage: BufferUsages) -> Buffer { dev.create_buffer(&BufferDescriptor { label: None, size, usage, mapped_at_creation: false }) }
 
 const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
@@ -90,8 +93,11 @@ fn bind(dev: &Device, layout: &BindGroupLayout, list: &[BindingResource]) -> Bin
     dev.create_bind_group(&BindGroupDescriptor { label: None, layout, entries: &entries })
 }
 
+/// Для вбудованої відеокарти: менше проб тіні.
+fn quality(src: &str, low: bool) -> String { if low { src.replace("NEAR = 14", "NEAR = 6").replace("TAPS = 28", "TAPS = 10") } else { src.into() } }
+
 impl Renderer {
-    pub fn new(dev: &Device, queue: &Queue, out: TextureFormat, geos: &[Geo], parts: &[Part], models: &[Mat4], atlas: Atlas, specs: Vec<SetSpec>, table: [Vec3; 2]) -> Self {
+    pub fn new(dev: &Device, queue: &Queue, out: TextureFormat, geos: &[Geo], parts: &[Part], models: &[Mat4], atlas: Atlas, specs: Vec<SetSpec>, floor: (u32, u32), table: [Vec3; 2], low: bool) -> Self {
         use BufferUsages as BU;
         use TextureUsages as TU;
         // Сітки
@@ -110,6 +116,7 @@ impl Renderer {
         let (mut px, mut w, mut h) = (atlas.pixels, ATLAS.0 as usize, ATLAS.1 as usize);
         for m in 0..mips {
             upload(queue, &at, m, w as u32, h as u32, 4, &px);
+            flush(dev, queue);
             if m + 1 < mips {
                 let mut next = vec![0u8; w * h];
                 for y in 0..h / 2 { for x in 0..w / 2 { for c in 0..4 {
@@ -126,20 +133,15 @@ impl Renderer {
 
         // Точки запікання: перша в кожному наборі — відкрите небо для порівняння.
         let mut sets: Vec<Set> = vec![];
-        let mut points: Vec<[Vec4; 2]> = vec![];
+        let mut total = 0u32;
         for s in specs {
-            let start = points.len() as u32;
-            points.push([vec3(0.0, 1e6, 0.0).extend(1.0), Vec4::Y]);
+            let start = total;
+            total += 1;
             let mut ao = vec![0; parts.len()];
-            for (i, p) in parts.iter().enumerate() {
-                if !s.on[i] { continue; }
-                ao[i] = points.len() as u32;
-                let g = &geos[p.mesh];
-                points.extend(g.pos.iter().zip(&g.nor).map(|(a, n)| [models[i].transform_point3(*a).extend(1.0), models[i].transform_vector3(*n).extend(0.0)]));
-            }
-            sets.push(Set { on: s.on, ao, start, count: points.len() as u32 - start, center: s.center, reach: s.reach });
+            for (i, p) in parts.iter().enumerate().filter(|(i, _)| s.on[*i]) { ao[i] = total; total += geos[p.mesh].pos.len() as u32; }
+            sets.push(Set { on: s.on, ao, start, count: total - start, center: s.center, reach: s.reach });
         }
-        let total = points.len() as u64;
+        let total = total as u64;
         let packed = empty(dev, total * 16, BU::STORAGE);
 
         let frame = empty(dev, size_of::<FrameU>() as u64, BU::UNIFORM | BU::COPY_DST);
@@ -150,7 +152,7 @@ impl Renderer {
 
         let shader = |parts: &[&str]| dev.create_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl(parts.concat().into()) });
         let common = include_str!("common.wgsl");
-        let (sm, sb, sp) = (shader(&[common, include_str!("main.wgsl")]), shader(&[common, include_str!("bake.wgsl")]), shader(&[include_str!("post.wgsl")]));
+        let (sm, sb, sp) = (shader(&[common, &quality(include_str!("main.wgsl"), low)]), shader(&[common, include_str!("bake.wgsl")]), shader(&[include_str!("post.wgsl")]));
         let layout = |e: &[BindGroupLayoutEntry]| dev.create_bind_group_layout(&BindGroupLayoutDescriptor { label: None, entries: e });
         let main_bgl = layout(&[entry(0, VF, uniform(false, size_of::<FrameU>() as u64)), entry(1, VF, storage(true)), entry(2, VF, storage(true)), entry(3, VF, texture()), entry(4, VF, sampler(SamplerBindingType::Filtering)), entry(5, VF, depth_texture()), entry(6, VF, sampler(SamplerBindingType::Comparison)), entry(7, VF, texture()), entry(8, VF, sampler(SamplerBindingType::Filtering))]);
         let all = VF | ShaderStages::COMPUTE;
@@ -190,18 +192,24 @@ impl Renderer {
         let post = |fs: &str, f: TextureFormat, b: Option<BlendState>| pipe(&sp, "full", Some(fs), &lp, &[], Some(f), b, None, 1, false);
         let (bright, down, up, last) = (post("bright", hdr, None), post("down", hdr, None), post("up", hdr, Some(add)), post("final_fs", out, None));
 
-        let me = Self { dev: dev.clone(), queue: queue.clone(), meshes, vb, ib, sets, frame, inst: inst.clone(), pass, main_bg, depth_bg, shadow, glow, opaque, masked, blend, depth, depth_mask, bright, down, up, last, post_bgl, linear: linear.clone(), target: None, hdr };
+        let me = Self { dev: dev.clone(), queue: queue.clone(), meshes, vb, ib, sets, frame, inst: inst.clone(), pass, main_bg, depth_bg, shadow, glow, opaque, masked, blend, depth, depth_mask, bright, down, up, last, post_bgl, linear: linear.clone(), target: None, hdr, scale: if low { 0.75 } else { 1.0 } };
 
         // ── Запікання ──
-        let pv = buffer(dev, queue, cast_slice(&points), BU::STORAGE);
-        drop(points);
-        let sum = empty(dev, total * 32, BU::STORAGE);
+
         let map = view(&tex2d(dev, (BAKE_MAP, BAKE_MAP), 1, 1, DEPTH, TU::RENDER_ATTACHMENT | TU::TEXTURE_BINDING));
         let cl = pl(&[&depth_bgl, &bake_bgl]);
         let cp = |e: &str| dev.create_compute_pipeline(&ComputePipelineDescriptor { label: None, layout: Some(&cl), module: &sb, entry_point: Some(e), compilation_options: Default::default(), cache: None });
         let (gather, store) = (cp("gather"), cp("store"));
         for (n, s) in me.sets.iter().enumerate() {
             me.instances(parts, models, n);
+            let mut points: Vec<[Vec4; 2]> = Vec::with_capacity(s.count as usize);
+            points.push([vec3(0.0, 1e6, 0.0).extend(1.0), Vec4::Y]);
+            for (i, p) in parts.iter().enumerate().filter(|(i, _)| s.on[*i]) {
+                let g = &geos[p.mesh];
+                points.extend(g.pos.iter().zip(&g.nor).map(|(a, n)| [models[i].transform_point3(*a).extend(1.0), models[i].transform_vector3(*n).extend(0.0)]));
+            }
+            let (pv, sum) = (buffer(dev, queue, cast_slice(&points), BU::STORAGE), empty(dev, s.count as u64 * 32, BU::STORAGE));
+            drop(points);
             let u: Vec<PassU> = (0..DIRS).map(|i| {
                 // Спіраль Фібоначчі: рівномірні напрямки по всій сфері.
                 let y = 1.0 - (i as f32 + 0.5) / DIRS as f32 * 2.0;
@@ -210,9 +218,9 @@ impl Renderer {
                 PassU { vp: ortho(s.reach, d, s.center), dir: d.extend(4.0 / DIRS as f32), table: (table[0] * 0.75).extend(0.0), night: (table[1] * 0.75).extend(0.0), pad: [Vec4::ZERO; 9] }
             }).collect();
             let bg = pass_binding(&buffer(dev, queue, cast_slice(&u), BU::UNIFORM));
-            let range = buffer(dev, queue, cast_slice(&[s.start, s.count, 0, 0]), BU::UNIFORM);
+            let range = buffer(dev, queue, cast_slice(&[s.start, s.count, floor.0, floor.1]), BU::UNIFORM);
             let cg = bind(dev, &bake_bgl, &[pv.as_entire_binding(), sum.as_entire_binding(), BindingResource::TextureView(&map), BindingResource::Sampler(&cmp), packed.as_entire_binding(), range.as_entire_binding()]);
-            for batch in (0..DIRS).collect::<Vec<_>>().chunks(48) {
+            for batch in (0..DIRS).collect::<Vec<_>>().chunks(12) {
                 let mut e = dev.create_command_encoder(&Default::default());
                 for &i in batch {
                     me.depth_pass(&mut e, &map, &bg, i * 256, parts, s);
@@ -223,10 +231,12 @@ impl Renderer {
                     c.dispatch_workgroups(s.count.div_ceil(256), 1, 1);
                 }
                 queue.submit([e.finish()]);
+                let _ = dev.poll(PollType::wait_indefinitely());
             }
             let mut e = dev.create_command_encoder(&Default::default());
             { let mut c = e.begin_compute_pass(&Default::default()); c.set_pipeline(&store); c.set_bind_group(0, &bg, &[0]); c.set_bind_group(1, &cg, &[]); c.dispatch_workgroups(s.count.div_ceil(256), 1, 1); }
             queue.submit([e.finish()]);
+            let _ = dev.poll(PollType::wait_indefinitely());
         }
         me
     }
@@ -262,8 +272,9 @@ impl Renderer {
         self.target = Some(Target { size, color: mk(size, SAMPLES, self.hdr, TU::RENDER_ATTACHMENT), depth: mk(size, SAMPLES, DEPTH, TU::RENDER_ATTACHMENT), bright: bg(&hdr, &hdr), down: (0..5).map(|i| bg(&mips[i], &mips[i])).collect(), up: (0..5).map(|i| bg(&mips[i + 1], &mips[i + 1])).collect(), last: bg(&hdr, &mips[0]), hdr, mips });
     }
 
-    pub fn render(&mut self, e: &mut CommandEncoder, out: &TextureView, size: (u32, u32), f: &Frame) {
-        self.resize(size);
+    /// Малює сцену в проміжну текстуру; на екран її переносить present.
+    pub fn render(&mut self, e: &mut CommandEncoder, size: (u32, u32), f: &Frame) {
+        self.resize(((size.0 as f32 * self.scale) as u32, (size.1 as f32 * self.scale) as u32));
         let t = self.target.as_ref().unwrap();
         let s = &self.sets[f.set];
         self.instances(f.parts, f.models, f.set);
@@ -291,15 +302,17 @@ impl Renderer {
                 for (i, p) in f.parts.iter().enumerate() { if s.on[i] && !p.hidden && kind(p) == k { self.draw(&mut r, p, i); } }
             }
         }
-        let mut full = |to: &TextureView, p: &RenderPipeline, bg: &BindGroup, keep: bool| {
-            let mut r = e.begin_render_pass(&RenderPassDescriptor { label: None, color_attachments: &[Some(RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: Operations { load: if keep { LoadOp::Load } else { LoadOp::Clear(Color::BLACK) }, store: StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
-            r.set_pipeline(p);
-            r.set_bind_group(0, bg, &[]);
-            r.draw(0..3, 0..1);
-        };
+        let mut full = |to: &TextureView, p: &RenderPipeline, bg: &BindGroup, keep: bool| full(e, to, p, bg, keep);
         full(&t.mips[0], &self.bright, &t.bright, false);
         for i in 0..5 { full(&t.mips[i + 1], &self.down, &t.down[i], false); }
         for i in (0..5).rev() { full(&t.mips[i], &self.up, &t.up[i], true); }
-        full(out, &self.last, &t.last, false);
     }
+    /// Переносить готову сцену на екран: дешево, тож без змін сцену заново не рахуємо.
+    pub fn present(&self, e: &mut CommandEncoder, out: &TextureView) { if let Some(t) = &self.target { full(e, out, &self.last, &t.last, false); } }
+}
+fn full(e: &mut CommandEncoder, to: &TextureView, p: &RenderPipeline, bg: &BindGroup, keep: bool) {
+    let mut r = e.begin_render_pass(&RenderPassDescriptor { label: None, color_attachments: &[Some(RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: Operations { load: if keep { LoadOp::Load } else { LoadOp::Clear(Color::BLACK) }, store: StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
+    r.set_pipeline(p);
+    r.set_bind_group(0, bg, &[]);
+    r.draw(0..3, 0..1);
 }
