@@ -1,8 +1,9 @@
 # Сторонні джерела
 
 - Протокол, таблиці клавіш, розкладка й тайминги ефектів AULA F75: https://github.com/marcoslor/Aula-F87-Controller (MIT, текст нижче).
-- Ідея програми й обмін із Logitech G305 (`src/Mouse.cs` — порт `src/hidpp.rs`): https://github.com/avana7399/periphctl. Ліцензії в тому репозиторії не вказано.
+- Ідея програми й обмін із Logitech G305 (`src/mouse.rs` — порт `src/hidpp.rs`): https://github.com/avana7399/periphctl. Ліцензії в тому репозиторії не вказано.
 - Протокол Logitech G325: https://github.com/Sapd/HeadsetControl. Використано лише опис обміну, код власний.
+- Бібліотеки Rust (wgpu, egui, winit, glam, resvg та інші) перелічено в `Cargo.toml`; їхні ліцензії — у самих пакунках на crates.io.
 
 ```
 MIT License

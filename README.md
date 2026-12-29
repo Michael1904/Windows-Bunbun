@@ -60,14 +60,14 @@
 
 ## Встановлення
 
-Потрібні Windows 10 або 11, [.NET SDK 10](https://dotnet.microsoft.com/download/dotnet/10.0) і Microsoft Edge WebView2 Runtime (у Windows 11 він уже є).
+Потрібні Windows 10 або 11 і відеокарта з DirectX 12. Для збірки — [Rust](https://rustup.rs) і Visual Studio Build Tools з C++.
 
 ```powershell
-dotnet publish -c Release -o publish
-.\publish\Bunbun.exe
+cargo build --release
+.\target\release\Bunbun.exe
 ```
 
-Хрестик ховає вікно в трей. Щоб закрити програму зовсім: права кнопка на іконці → «Вийти». Перед новою збіркою програму треба закрити.
+Виходить один файл `Bunbun.exe` на 11 МБ, більше нічого встановлювати не треба. Хрестик ховає вікно в трей. Щоб закрити програму зовсім: права кнопка на іконці → «Вийти».
 
 ## Безпека пристроїв
 
@@ -84,34 +84,38 @@ dotnet publish -c Release -o publish
 - G HUB може повертати свої налаштування мишки. Краще його закрити.
 - F75 через Bluetooth ще не перевірено.
 
-## Пам'ять
+## Швидкість і пам'ять
 
-| Стан | Приватна пам'ять |
-|---|---|
-| У треї | 11–17 МБ |
-| Вікно відкрите | близько 360 МБ |
+| Стан | Приватна пам'ять | Процесор |
+|---|---|---|
+| У треї | 2 МБ | 0% |
+| Вікно відкрите | близько 320 МБ, більшість — відеопам'ять | близько 4% одного ядра |
 
-Браузерна частина існує лише разом із вікном: через пів хвилини після закриття вона вивантажується.
+Кадр сцени займає 1–3 мс на RTX 4060 Laptop. На вбудованій Intel UHD діє легший режим: 5–20 мс. Від батареї програма сама бере ощадну відеокарту.
+
+Вікно — окремий процес: після закриття він завершується й повертає всю пам'ять.
 
 ## Для розробки
 
-C# (.NET 10, WinForms + WebView2) і JavaScript без бібліотек. 3D-сцена — власний рендер на WebGL2.
+Rust без браузера. Сцену малює власний рендер на DirectX 12 (wgpu), інтерфейс — egui з власними елементами.
 
 | Файл | Що там |
 |---|---|
-| `src/App.cs` | трей, заряд, правила, команди сторінки |
-| `src/Window.cs` | вікно з WebView2 |
-| `src/Keyboard.cs` | F75: кабель `258a:010c`, приймач `3554:fa09`, Bluetooth `3554:fa07` |
-| `src/Mouse.cs` | G305, HID++ 2.0 |
-| `src/Headset.cs` | G325, Centurion |
-| `web/models.js`, `web/caps.js` | геометрія моделей і малюнки ковпачків |
-| `web/scene.js`, `web/gl.js` | сцена й рендер |
-| `web/effects.js`, `web/data.js` | прев'ю ефектів, таблиці клавіш і дій |
+| `src/tray.rs`, `src/sys.rs` | трей, заряд, правила DPI, сигнали між процесами |
+| `src/win.rs`, `src/state.rs` | вікно, кадри, стан і черги до пристроїв |
+| `src/ui.rs`, `src/kit.rs` | сторінки й елементи інтерфейсу |
+| `src/keyboard.rs` | F75: кабель `258a:010c`, приймач `3554:fa09`, Bluetooth `3554:fa07` |
+| `src/mouse.rs` | G305, HID++ 2.0 |
+| `src/headset.rs` | G325, Centurion |
+| `src/models.rs`, `src/caps.rs` | геометрія моделей і малюнки ковпачків |
+| `src/scene.rs`, `src/render.rs`, `src/*.wgsl` | сцена, запікання світла, рендер |
+| `src/effects.rs`, `src/data.rs` | прев'ю ефектів, таблиці клавіш і дій |
 
 ```
-Bunbun status | list | kb-dump | kb-restore | mouse-dump | mouse-restore | mouse-factory | self-test
-Bunbun --tray                            # одразу в трей
-Bunbun --shot тека --steps файл          # знімки сторінок, рядки «назва|js»
+Bunbun status | list | kb-dump | kb-restore | mouse-dump | mouse-restore | mouse-factory
+Bunbun --tray                      # одразу в трей
+Bunbun --render тека               # знімки сцени
+Bunbun --script файл тека          # сценарій клацань без вікна, зі знімками
 ```
 
 ## Подяки
