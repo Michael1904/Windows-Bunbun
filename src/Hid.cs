@@ -3,7 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace PeriphCtl;
+namespace Bunbun;
 
 /// <summary>Один HID-інтерфейс (колекція) у Windows.</summary>
 public sealed record HidInfo(string Path, ushort Vid, ushort Pid, ushort UsagePage, ushort Usage, int InputLen, int OutputLen, int FeatureLen);

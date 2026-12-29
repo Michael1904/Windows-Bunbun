@@ -51,6 +51,8 @@ const loadHead = () => load('head', 'head.state', (r) => { S.head = r; });
 const loadKb = () => load('kb', 'kb.state', takeKb);
 function takeKb(r) { const clean = !dirtyMacros(); S.kb = r; if (clean) S.macros = copy(r.macros); }
 const dirtyMacros = () => S.kb?.macros && S.macros && !same(S.macros, S.kb.macros);
+/** Програма питає перед тим, як звільнити сховане вікно. */
+window.hasDrafts = () => !!(S.busy || S.recording || S.paint || S.keysDraft.some((d) => Object.keys(d).length) || S.memDraft && !same(S.memDraft, S.mem) || dirtyMacros());
 const refresh = () => Promise.all([loadMouse(), loadHead(), loadKb()]);
 const saveCfg = () => call('app.config', S.cfg).catch((e) => toast(e.message, true));
 

@@ -1,4 +1,4 @@
-namespace PeriphCtl;
+namespace Bunbun;
 
 public sealed record EffectParams(int Brightness, int Speed, int Slot, bool Reverse);
 public sealed record Strip(int Mode, int Color, int Brightness, int Speed);

@@ -1,4 +1,4 @@
-namespace PeriphCtl;
+namespace Bunbun;
 
 public sealed record EqBand(int Freq, double Gain, double Q);
 

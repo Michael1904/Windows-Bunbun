@@ -97,7 +97,7 @@ precision mediump float; in vec2 vUv; uniform sampler2D uTex; uniform float uMas
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
-    const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power', preserveDrawingBuffer: true });
+    const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power' });
     if (!gl) throw new Error('WebGL2 недоступний');
     this.main = this.program(VS, FS); this.depth = this.program(SVS, SFS);
     this.white = this.texture(Object.assign(document.createElement('canvas'), { width: 1, height: 1 }));
@@ -138,6 +138,7 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
     gl.generateMipmap(gl.TEXTURE_2D);
+    canvas.width = canvas.height = 0;
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const an = gl.getExtension('EXT_texture_filter_anisotropic');
@@ -145,7 +146,7 @@ export class Renderer {
     return t;
   }
 
-  mesh(g) {
+  mesh(g, keep) {
     const gl = this.gl, vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     [[g.pos, 3], [g.nor, 3], [g.uv, 2]].forEach(([d, n], i) => {
@@ -156,7 +157,8 @@ export class Renderer {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(g.idx), gl.STATIC_DRAW);
     gl.bindVertexArray(null);
-    return { vao, n: g.idx.length, geo: g };
+    // Геометрія вже у відеокарті; у пам'яті лишаємо її тільки там, де по ній влучає курсор.
+    return { vao, n: g.idx.length, geo: keep ? { pos: new Float32Array(g.pos), idx: new Uint32Array(g.idx) } : null };
   }
 
   /** items: {mesh, model, color, tex, …}; s: {proj, view, eye, light, bg, night, glow, kb, blobs, center, reach}. */

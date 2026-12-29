@@ -116,7 +116,7 @@ export function keyboard(R) {
     const id = k.w + ':' + k.row;
     if (!geo.has(id)) geo.set(id, R.mesh(cap(k)));
     const x = kx(k.x + k.w / 2), z = kz(k.y + 0.5);
-    const i = { mesh: geo.get(id), x, z, local: M.move(x, CAP_BASE, z), tex: R.texture(drawCap(k, k.w > 3 ? 2.6 : 2.6)), rough: 0.62, spec: 0.8, glow: 1, key: k, half: [k.w * U / 2 - 0.4, U / 2 - 0.4], h: ROWS[k.row][0] + CAP_BASE };
+    const i = { mesh: geo.get(id), x, z, local: M.move(x, CAP_BASE, z), tex: R.texture(drawCap(k, 2)), rough: 0.62, spec: 0.8, glow: 1, key: k, half: [k.w * U / 2 - 0.4, U / 2 - 0.4], h: ROWS[k.row][0] + CAP_BASE };
     parts.push(i); keys.set(k.id, i);
   }
   // Кабель USB-C від лівої частини задньої стінки.
@@ -156,7 +156,7 @@ const patch = (nu, nv, p, out, edge = 0.08, flip = false) => sheet(nu, nv, (u, v
 const seam = (n, p, width, out) => sheet(1, n, (u, v) => { const [x, z] = p(v), [x1, z1] = p(Math.min(1, v + 0.01)), [x0, z0] = p(Math.max(0, v - 0.01)), l = Math.hypot(x1 - x0, z1 - z0) || 1, o = (u - 0.5) * width; const X = x - (z1 - z0) / l * o, Z = z + (x1 - x0) / l * o; return shell(angleAt(X, Z), Z, out); }, {});
 
 export function mouse(R) {
-  const parts = [], add = (geo, o) => { const i = { mesh: R.mesh(geo), local: M.id(), ...o }; parts.push(i); return i; };
+  const parts = [], add = (geo, o) => { const i = { mesh: R.mesh(geo, true), local: M.id(), ...o }; parts.push(i); return i; };
   const N = 90;
   const zs = (v) => -58 + 116 * (v < 0.5 ? v : 1 - ((1 - v) * 2) ** 1.8 / 2);
   const body = [add(sheet(N, 120, (u, v) => shell(u * Math.PI, zs(v)), { flip: true }), { body: 1, rough: 0.55, spec: 0.7 })];

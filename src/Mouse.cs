@@ -1,4 +1,4 @@
-namespace PeriphCtl;
+namespace Bunbun;
 
 public sealed record MouseState(int Dpi, int DpiMin, int DpiMax, int DpiStep, int Rate, int[] Rates, int? Battery, bool Charging, int Level, bool Onboard);
 

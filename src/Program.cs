@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
-namespace PeriphCtl;
+namespace Bunbun;
 
 public static class Program
 {
@@ -49,7 +49,7 @@ public static class Program
                     Console.WriteLine("Мишка працює за заводським профілем");
                     break;
                 default:
-                    Console.WriteLine("periphctl [status | list | kb-dump | kb-restore | mouse-dump | mouse-restore | mouse-factory]\nБез команди відкриває вікно; --tray — одразу в трей.");
+                    Console.WriteLine("Bunbun [status | list | kb-dump | kb-restore | mouse-dump | mouse-restore | mouse-factory]\nБез команди відкриває вікно; --tray — одразу в трей.");
                     return args[0] is "help" ? 0 : 2;
             }
             return 0;
@@ -84,6 +84,9 @@ public static class Program
         }
         Macro[] macros = [new("Тест", [new(4, true, 70000), new(4, false, 10)]), new("", [])];
         Check("макроси туди й назад", JsonSerializer.Serialize(Keyboard.DecodeMacros(Keyboard.EncodeMacros(macros))) == JsonSerializer.Serialize(macros));
+        var w = new Dictionary<string, int>();
+        var said = new[] { (50, false), (20, false), (19, false), (10, false), (9, false), (15, true), (18, false) }.Select(x => Tray.Warning(new Config(), w, "head", x.Item1, x.Item2));
+        Check("нагадування: на 20%, ще раз на 10%, після зарядки знову", said.SequenceEqual([false, true, false, true, false, false, true]));
         Check("еквалайзер: " + Convert.ToHexStringLower(Headset.EncodeEq([.. Enumerable.Range(0, 10).Select(i => new EqBand(100 * (i + 1), 0, 0.688))])), true);
     }
 
@@ -95,20 +98,22 @@ public static class Program
     {
         options = args;
         // Знімок для розробки може йти поруч із відкритою програмою.
-        var name = Option("--shot") == null ? "periphctl-window" : $"periphctl-shot-{Environment.ProcessId}";
+        var name = Option("--shot") == null ? "bunbun-window" : $"bunbun-shot-{Environment.ProcessId}";
         using var show = new EventWaitHandle(false, EventResetMode.AutoReset, name, out var first);
         if (!first)
         {
-            show.Set();
+            // Другий запуск показує вже відкрите вікно; тихий автозапуск нічого не чіпає.
+            if (!args.Contains("--tray")) show.Set();
             return 0;
         }
-        var app = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
-        var window = new MainWindow();
-        // Другий запуск показує вже відкрите вікно.
-        ThreadPool.RegisterWaitForSingleObject(show, (_, _) => app.Dispatcher.BeginInvoke(window.Reveal), null, -1, false);
-        if (!args.Contains("--tray")) window.Show();
-        return app.Run();
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        var ui = new WindowsFormsSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(ui);
+        var tray = new Tray(args.Contains("--tray"));
+        ThreadPool.RegisterWaitForSingleObject(show, (_, _) => ui.Post(_ => tray.Reveal(), null), null, -1, false);
+        Application.Run(tray);
+        return 0;
     }
-
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
 }

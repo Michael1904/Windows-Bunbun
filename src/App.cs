@@ -1,16 +1,10 @@
 using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Windows;
-using System.Windows.Interop;
-using System.Windows.Threading;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
-using Forms = System.Windows.Forms;
+using Timer = System.Windows.Forms.Timer;
 
-namespace PeriphCtl;
+namespace Bunbun;
 
 public sealed record Rule(string Exe, int Dpi);
 
@@ -48,149 +42,91 @@ public sealed class Hub
         finally { s.Release(); }
     }
 
-    public Task<T> Mouse<T>(Func<Mouse, T> f) => Locked(mouse, () => { using var m = PeriphCtl.Mouse.Connect(); return f(m); });
+    public Task<T> Mouse<T>(Func<Mouse, T> f) => Locked(mouse, () => { using var m = Bunbun.Mouse.Connect(); return f(m); });
     public Task<T> Head<T>(Func<Headset, T> f) => Locked(head, () => { using var h = Headset.Connect(); return f(h); });
     public Task<T> Kb<T>(Func<Keyboard, T> f, int patience = 0) => Locked(kb, () => { using var k = Keyboard.Connect(patience); return f(k); });
 }
 
-public sealed class MainWindow : Window
+/// <summary>Живе весь час: трей, нагадування про заряд, правила. Вікно з браузером існує, лише поки його видно.</summary>
+public sealed class Tray : ApplicationContext
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     readonly Hub hub = new();
-    readonly WebView2 view = new();
-    readonly Forms.NotifyIcon tray = new();
-    readonly DispatcherTimer battery = new() { Interval = TimeSpan.FromSeconds(60) }, focus = new() { Interval = TimeSpan.FromSeconds(1) };
+    readonly NotifyIcon icon = new();
+    readonly Timer battery = new() { Interval = 60_000 }, focus = new() { Interval = 1000 }, unload = new() { Interval = 30_000 };
     readonly Dictionary<string, (int Percent, bool Charging)> charge = [];
-    readonly HashSet<string> warned = [];
+    readonly Dictionary<string, int> warned = [];
     Config cfg = Config.Load();
-    bool quitting, checking, told;
+    MainWindow? window;
+    bool checking, told;
     /// <summary>DPI, який був до правила; null — правило не діє.</summary>
     int? dpiBefore;
     Rule? active;
-    long kbNext;
+    long kbNext, allNext;
 
-    public MainWindow()
+    public Tray(bool hidden)
     {
-        Title = "periphctl";
-        (Width, Height, MinWidth, MinHeight) = (1320, 860, 1060, 700);
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Content = view;
-        Paint();
-        SourceInitialized += (_, _) => Paint();
-        Loaded += async (_, _) => await Start();
-        Closing += (_, e) =>
-        {
-            // Хрестик ховає в трей: звідти працюють нагадування й правила.
-            if (quitting) return;
-            e.Cancel = true;
-            Hide();
-            if (!told) tray.ShowBalloonTip(5000, "periphctl лишається в треї", "Щоб закрити зовсім, вибери «Вийти» в меню іконки.", Forms.ToolTipIcon.None);
-            told = true;
-        };
-        tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
-        tray.Text = "periphctl";
-        tray.Visible = true;
-        tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) Reveal(); };
-        var menu = new Forms.ContextMenuStrip();
+        icon.Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+        icon.Text = "Bunbun";
+        icon.Visible = true;
+        icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Reveal(); };
+        icon.BalloonTipClicked += (_, _) => Reveal();
+        var menu = new ContextMenuStrip();
         menu.Items.Add("Відкрити", null, (_, _) => Reveal());
         menu.Items.Add("Вийти", null, (_, _) => Quit());
-        tray.ContextMenuStrip = menu;
+        icon.ContextMenuStrip = menu;
         battery.Tick += async (_, _) => await CheckBattery();
-        battery.Start();
         focus.Tick += async (_, _) => await FollowFocus();
+        unload.Tick += async (_, _) => await Unload();
+        battery.Start();
         focus.Start();
         _ = CheckBattery();
-    }
-
-    public void Reveal()
-    {
-        Show();
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate();
-    }
-
-    void Quit()
-    {
-        quitting = true;
-        tray.Visible = false;
-        tray.Dispose();
-        System.Windows.Application.Current.Shutdown();
+        if (!hidden) Reveal();
     }
 
     bool Night => cfg.Theme == "night";
 
-    void Paint()
+    public void Reveal()
     {
-        var c = Night ? System.Windows.Media.Color.FromRgb(0x18, 0x20, 0x35) : System.Windows.Media.Color.FromRgb(0xb4, 0xd6, 0xdf);
-        Background = new System.Windows.Media.SolidColorBrush(c);
-        view.DefaultBackgroundColor = System.Drawing.Color.FromArgb(c.R, c.G, c.B);
-        var h = new WindowInteropHelper(this).Handle;
-        if (h == 0) return;
-        var dark = Night ? 1 : 0;
-        DwmSetWindowAttribute(h, 20, ref dark, 4);
-        var caption = c.R | c.G << 8 | c.B << 16;
-        DwmSetWindowAttribute(h, 35, ref caption, 4);
+        unload.Stop();
+        if (window == null)
+        {
+            window = new MainWindow(this);
+            window.Tint(Night);
+            window.FormClosing += (_, e) =>
+            {
+                if (e.CloseReason != CloseReason.UserClosing) return;
+                // Хрестик ховає в трей: звідти працюють нагадування й правила.
+                e.Cancel = true;
+                window?.Hide();
+                unload.Start();
+                if (!told) icon.ShowBalloonTip(5000, "Bunbun лишається в треї", "Щоб закрити зовсім, вибери «Вийти» в меню іконки.", ToolTipIcon.None);
+                told = true;
+            };
+        }
+        window.Show();
+        if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
+        window.Activate();
     }
 
-    async Task Start()
+    /// <summary>Сховане вікно за пів хвилини закриваємо разом із браузером, якщо в ньому немає незаписаних змін.</summary>
+    async Task Unload()
     {
-        try
-        {
-            var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "periphctl", "webview");
-            await view.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, data));
-        }
-        catch (WebView2RuntimeNotFoundException)
-        {
-            System.Windows.MessageBox.Show("Потрібен Microsoft Edge WebView2 Runtime.", "periphctl");
-            return;
-        }
-        var web = view.CoreWebView2;
-        web.SetVirtualHostNameToFolderMapping("periphctl.example", Path.Combine(AppContext.BaseDirectory, "web"), CoreWebView2HostResourceAccessKind.DenyCors);
-        (web.Settings.AreDefaultContextMenusEnabled, web.Settings.IsStatusBarEnabled, web.Settings.IsZoomControlEnabled) = (false, false, false);
-        web.Settings.AreBrowserAcceleratorKeysEnabled = false;
-        // Лише власна сторінка: жодних переходів і вікон назовні.
-        web.NavigationStarting += (_, e) => e.Cancel = !e.Uri.StartsWith("https://periphctl.example/");
-        web.NewWindowRequested += (_, e) => e.Handled = true;
-        web.WebMessageReceived += async (_, e) => await Receive(e.WebMessageAsJson);
-        var shot = Program.Option("--shot");
-        web.Navigate("https://periphctl.example/index.html" + (Program.Option("--page") is { } p ? "#" + p : ""));
-        if (shot != null) await Shoot(web, shot);
+        if (window is not { Visible: false } w || await w.HasDrafts() || w.Visible || window != w) return;
+        unload.Stop();
+        window = null;
+        w.Dispose();
+        GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Aggressive, true, true);
     }
 
-    /// <summary>Для розробки: --shot тека --steps файл. Рядок «назва|js» виконує js і зберігає назва.png; без назви лише виконує.</summary>
-    async Task Shoot(CoreWebView2 web, string dir)
+    public void Quit()
     {
-        await Task.Delay(4500);
-        foreach (var line in File.ReadLines(Program.Option("--steps")!).Where(l => l.Contains('|')))
-        {
-            var (name, js) = (line[..line.IndexOf('|')], line[(line.IndexOf('|') + 1)..]);
-            Console.WriteLine($"{name}: {await web.ExecuteScriptAsync(js)}");
-            await Task.Delay(1400);
-            if (name == "") continue;
-            using var f = File.Create(Path.Combine(dir, name + ".png"));
-            await web.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, f);
-        }
-        Quit();
-    }
-
-    void Send(object o)
-    {
-        if (view.CoreWebView2 != null) view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(o, Program.Json));
-    }
-
-    async Task Receive(string json)
-    {
-        using var doc = JsonDocument.Parse(json);
-        var id = doc.RootElement.GetProperty("id").GetInt32();
-        try
-        {
-            var a = doc.RootElement.TryGetProperty("args", out var x) ? x : default;
-            Send(new { id, ok = await Handle(doc.RootElement.GetProperty("cmd").GetString()!, a) });
-        }
-        catch (Exception e) when (e is DeviceException or JsonException or IOException or UnauthorizedAccessException or InvalidOperationException or FormatException)
-        {
-            Send(new { id, error = e.Message, asleep = e is AsleepException });
-        }
+        icon.Visible = false;
+        icon.Dispose();
+        window?.Dispose();
+        ExitThread();
     }
 
     static T Arg<T>(JsonElement a) => a.Deserialize<T>(Program.Json) ?? throw new DeviceException("Порожній запит");
@@ -198,17 +134,18 @@ public sealed class MainWindow : Window
     /// <summary>Стільки зміна чекає, поки людина розбудить клавіатуру.</summary>
     const int Patient = 20_000;
 
-    async Task<object?> Handle(string cmd, JsonElement a)
+    public async Task<object?> Handle(string cmd, JsonElement a)
     {
         static object? Do(Action f) { f(); return null; }
         switch (cmd)
         {
             case "app.info": return new { config = cfg, ghub = Process.GetProcessesByName("lghub_agent").Length > 0, autostart = Autostart, backup = Store.ReadBackup("f75-backup.bin") != null, mouseBackup = Store.ReadBackup("g305-sectors.bin") != null };
             case "app.config":
+                var was = cfg;
                 cfg = Arg<Config>(a);
                 cfg.Save();
-                Paint();
-                warned.Clear();
+                window?.Tint(Night);
+                if ((was.Notify, was.LowBattery) != (cfg.Notify, cfg.LowBattery)) warned.Clear();
                 return null;
             case "app.autostart": Autostart = a.GetBoolean(); return Autostart;
             case "mouse.state": return Note("mouse", await hub.Mouse(m => m.State()));
@@ -259,37 +196,48 @@ public sealed class MainWindow : Window
             _ => (null, false),
         };
         if (p is { } v) charge[device] = (v, c); else charge.Remove(device);
-        Show(device, p, c);
+        icon.Text = charge.Count == 0 ? "Bunbun" : string.Join("\n", charge.Select(x => $"{Model(x.Key)}: {x.Value.Percent}%{(x.Value.Charging ? " ⚡" : "")}"));
+        if (p is { } now && Warning(cfg, warned, device, now, c))
+            icon.ShowBalloonTip(8000, $"{Model(device)}: лишилося {now}%", device == "mouse" ? "Час підготувати нову батарейку AA." : "Постав на зарядку.", now <= cfg.LowBattery / 2 ? ToolTipIcon.Warning : ToolTipIcon.Info);
         return state;
     }
 
     static string Model(string d) => d switch { "mouse" => "G305", "head" => "G325", _ => "F75" };
 
-    void Show(string device, int? percent, bool charging)
+    /// <summary>Чи час нагадати: раз на порозі й ще раз на його половині, а не щохвилини. warned — рівень останнього нагадування.</summary>
+    public static bool Warning(Config cfg, Dictionary<string, int> warned, string device, int percent, bool charging)
     {
-        tray.Text = charge.Count == 0 ? "periphctl" : string.Join("\n", charge.Select(c => $"{Model(c.Key)}: {c.Value.Percent}%{(c.Value.Charging ? " ⚡" : "")}"));
-        if (percent is not { } p) return;
-        if (charging || p > cfg.LowBattery + 5) warned.Remove(device);
-        // Один раз на розряд, а не щохвилини.
-        else if (cfg.Notify && p <= cfg.LowBattery && warned.Add(device))
-            tray.ShowBalloonTip(8000, $"{Model(device)}: лишилося {p}%", device == "mouse" ? "Час підготувати нову батарейку AA." : "Постав на зарядку.", Forms.ToolTipIcon.Info);
+        if (charging || percent > cfg.LowBattery + 5) { warned.Remove(device); return false; }
+        if (!cfg.Notify || percent > cfg.LowBattery) return false;
+        var level = percent <= cfg.LowBattery / 2 ? 2 : 1;
+        if (warned.GetValueOrDefault(device) >= level) return false;
+        warned[device] = level;
+        return true;
     }
 
     async Task CheckBattery()
     {
-        if (checking) return;
+        // Без вікна вистачає рази на п'ять хвилин.
+        if (checking || window is not { Visible: true } && Environment.TickCount64 < allNext) return;
         checking = true;
+        allNext = Environment.TickCount64 + 5 * 60_000 - 5000;
         try
         {
             // Сонний або вимкнений пристрій лишає останнє відоме значення.
-            try { Send(new { @event = "mouse", data = Note("mouse", await hub.Mouse(m => m.State())) }); } catch (DeviceException) { }
-            // Рідше за сон клавіатури, щоб запити не тримали її ввімкненою.
+            try { var s = Note("mouse", await hub.Mouse(m => m.State())); window?.Send(new { @event = "mouse", data = s }); } catch (DeviceException) { }
             if (Environment.TickCount64 >= kbNext)
             {
-                kbNext = Environment.TickCount64 + 10 * 60_000;
-                try { Send(new { @event = "charge", data = await hub.Kb(k => k.Charge()) is var c && c.Battery != null ? Note("kb", c) : c }); } catch (DeviceException) { }
+                // Рідше за сон клавіатури, щоб запити не тримали її ввімкненою.
+                kbNext = Environment.TickCount64 + 10 * 60_000 - 5000;
+                try
+                {
+                    var c = await hub.Kb(k => k.Charge());
+                    if (c.Battery != null) Note("kb", c);
+                    window?.Send(new { @event = "charge", data = c });
+                }
+                catch (DeviceException) { }
             }
-            try { Send(new { @event = "head", data = Note("head", await hub.Head(h => h.State())) }); } catch (DeviceException) { }
+            try { var s = Note("head", await hub.Head(h => h.State())); window?.Send(new { @event = "head", data = s }); } catch (DeviceException) { }
         }
         finally { checking = false; }
     }
@@ -316,7 +264,7 @@ public sealed class MainWindow : Window
             });
             dpiBefore = rule == null ? null : s.Was;
             active = rule;
-            Send(new { @event = "mouse", data = s.State });
+            window?.Send(new { @event = "mouse", data = s.State });
         }
         catch (DeviceException) { /* мишка спить: спробуємо за секунду */ }
         finally { focus.Start(); }
@@ -332,16 +280,15 @@ public sealed class MainWindow : Window
 
     static bool Autostart
     {
-        get { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue("periphctl") != null; }
+        get { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue("Bunbun") != null; }
         set
         {
             using var k = Registry.CurrentUser.CreateSubKey(RunKey);
-            if (value) k.SetValue("periphctl", $"\"{Environment.ProcessPath}\" --tray");
-            else k.DeleteValue("periphctl", false);
+            if (value) k.SetValue("Bunbun", $"\"{Environment.ProcessPath}\" --tray");
+            else k.DeleteValue("Bunbun", false);
         }
     }
 
-    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(nint h, int a, ref int v, int n);
     [DllImport("user32.dll")] static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint h, out int pid);
 }
