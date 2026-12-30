@@ -129,8 +129,6 @@ Bunbun --render тека               # знімки сцени
 Bunbun --script файл тека          # сценарій клацань без вікна, зі знімками
 ```
 
-## Подяки
-
-Ідея програми й обмін із G305 узяті з [periphctl](https://github.com/avana7399/periphctl) для Linux. Протокол F75 — з [Aula-F87-Controller](https://github.com/marcoslor/Aula-F87-Controller), G325 — з [HeadsetControl](https://github.com/Sapd/HeadsetControl). Докладніше й ліцензії: [THIRD-PARTY.md](THIRD-PARTY.md).
+---
 
 Це неофіційна програма, не пов'язана з AULA чи Logitech.
