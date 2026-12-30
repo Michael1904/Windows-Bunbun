@@ -17,7 +17,7 @@ struct Inst { model: mat4x4f, color: vec4f, emit: vec4f, hi: vec4f, tint: vec4f,
 
 const GROUND = 1u; const TEX = 2u; const MASK = 4u; const GLOW = 8u;
 const RANGE = 2000.;
-const NEAR = 14; const TAPS = 28;
+const NEAR = 12; const TAPS = 18;
 
 struct V { @builtin(position) clip: vec4f, @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) uv: vec2f, @location(3) local: vec3f, @location(4) sky: vec4f, @location(5) @interpolate(flat) id: u32 };
 
@@ -68,15 +68,17 @@ fn noise(p: vec3f) -> f32 {
 fn led(pos: vec3f, lod: f32) -> vec3f { let k = F.kb_inv * vec4f(pos, 1.); return textureSampleLevel(glow, glow_smp, vec2f(k.x / 304.8, k.z / 120.6) + .5, lod).rgb; }
 
 struct O { @location(0) c: vec4f };
+/// Стискає яскравість перед згладжуванням країв; назад її розгортає open() у post.wgsl.
+fn squeeze(c: vec3f) -> vec3f { return c / (1. + max(c.r, max(c.g, c.b))); }
 @fragment fn fs(v: V, @builtin(front_facing) front: bool) -> O {
   let I = inst[v.id];
   // Похідні мають рахуватися до будь-яких розгалужень.
   let dpx = dpdx(v.pos); let dpy = dpdy(v.pos); let duvx = dpdx(v.uv); let duvy = dpdy(v.uv);
   let px = max(length(dpx), length(dpy)); let night = F.a.x;
-  let t = textureSampleGrad(atlas, smp, I.tex.xy + clamp(v.uv, vec2f(.002), vec2f(.998)) * I.tex.zw, duvx * I.tex.zw, duvy * I.tex.zw);
+  let t = textureSampleGrad(atlas, smp, I.tex.xy + clamp(v.uv, vec2f(.002), vec2f(.998)) * I.tex.zw, duvx * I.tex.zw * .7, duvy * I.tex.zw * .7);
   let mw = max(fwidth(t.r), .001);
   let geo = normalize(v.nor); let dn = max(length(dpdx(geo)), length(dpdy(geo)));
-  let key_col = mix(vec3f(1.75, 1.66, 1.5), vec3f(.60, .70, .98), night);
+  let key_col = mix(vec3f(2.15, 2.02, 1.8), vec3f(1.02, 1.08, 1.24), night);
   let l = F.light.xyz;
 
   if ((I.flags & GROUND) != 0u) {
@@ -87,11 +89,8 @@ struct O { @location(0) c: vec4f };
     let k = (F.kb_inv * vec4f(v.pos, 1.)).xz; let q = abs(k) - vec2f(154., 65.);
     let away = length(max(q, vec2f(0.)));
     c += led(v.pos, 3.2) * (exp(-away / 16.) * .5 + exp(-away / 55.) * .16) * F.a.y * mix(.05, .16, night) * mix(1., .25, v.sky.a * 0.);
-    // Легкий глянець столу.
-    let e = normalize(F.eye.xyz - v.pos); let fr = pow(1. - max(e.y, 0.), 5.);
-    c += studio(reflect(-e, vec3f(0., 1., 0.)), .45, night, F.table.rgb, sh) * fr * .10 * v.sky.a;
     c = mix(c, F.table.rgb, smoothstep(900., 4200., length(v.pos.xz - F.eye.xz * .2)));
-    return O(vec4f(c, 1.));
+    return O(vec4f(squeeze(c), 1.));
   }
   var alpha = I.color.a;
   if ((I.flags & MASK) != 0u) { alpha = clamp((t.r - .5) / mw + .5, 0., 1.); if (alpha < .02) { discard; } }
@@ -126,11 +125,13 @@ struct O { @location(0) c: vec4f };
   // Дрібна кривизна в межах пікселя збільшує шорсткість, щоб відблиски не мерехтіли.
   rough = clamp(sqrt(rough * rough + min(dn * dn * .35, .25)), .06, 1.);
 
-  let nv = max(dot(n, e), .02); let nl = max(dot(n, l), 0.);
+  // Не більше за 1: інакше pow(1 - nv) від'ємного числа дає білу іскру там, де поверхня дивиться просто в камеру.
+  let nv = clamp(dot(n, e), .02, 1.); let nl = max(dot(n, l), 0.);
   let sh = key_shadow(v.pos, geo, v.clip.xy); let ao = clamp(v.sky.a, 0., 1.);
   let f0 = mix(vec3f(.045 * spec), base, metal);
   // Світло, відбите від сусідніх поверхонь, підфарбовує щілини кольором матеріалу.
-  var irr = v.sky.rgb * (1. + base * (1. - ao) * .9);
+  // Неба трохи менше, ніж від лампи: так форма читається чіткіше.
+  var irr = v.sky.rgb * mix(.74, .9, night) * (1. + base * (1. - ao) * .9);
   var c = base * (1. - metal) * (irr + key_col * nl * sh);
   let r = reflect(-e, n);
   let occ = clamp(pow(nv + ao, exp2(-16. * rough - 1.)) - 1. + ao, 0., 1.) * smoothstep(-.35, .1, dot(r, geo));
@@ -151,5 +152,5 @@ struct O { @location(0) c: vec4f };
     c += fall * F.a.y * (base * .85 + .12) * face * mix(.8, 1.35, night) * select(1., 0., y > 13.5);
   }
   c += I.emit.rgb + lin(I.hi.rgb) * (.22 + 1.1 * pow(1. - nv, 2.)) * mix(1.4, .7, night);
-  return O(vec4f(min(c, vec3f(12.)), alpha));
+  return O(vec4f(squeeze(clamp(c, vec3f(0.), vec3f(12.))), alpha));
 }

@@ -1,7 +1,7 @@
 //! Одна сцена на всі сторінки: перехід між ними — переліт камери.
 use crate::{data::*, effects::*, geom::{self, Geo, Opt}, models::{self, *}, render::{self, Frame, Renderer, SetSpec, look}};
 use glam::{Mat4, Vec3, Vec4, vec3};
-use std::{collections::HashMap, sync::LazyLock};
+use std::{collections::HashMap, f32::consts::TAU, sync::LazyLock};
 
 pub static BG: LazyLock<[Vec3; 2]> = LazyLock::new(|| [rgb("#b4d6df"), rgb("#182035")]);
 
@@ -18,13 +18,21 @@ fn view_of(s: Shot) -> View {
         Shot::Overview => View { yaw: 0.1, pitch: 0.66, fov: 0.42, bounds: ALL },
         Shot::Rules => View { yaw: -0.25, pitch: 0.55, fov: 0.42, bounds: ALL },
         Shot::Keyboard => View { yaw: 0.0, pitch: 0.98, fov: 0.34, bounds: &[[-163., 0., 74.], [163., 0., 74.], [-163., 26., -74.], [163., 26., -74.]] },
-        Shot::Mouse => View { yaw: 0.42, pitch: 0.92, fov: 0.3, bounds: &[[190., 0., 78.], [266., 0., 78.], [190., 38., -44.], [266., 38., -44.]] },
+        Shot::Mouse => View { yaw: -0.52, pitch: 0.82, fov: 0.3, bounds: &[[190., 0., 78.], [266., 0., 78.], [190., 38., -44.], [266., 38., -44.]] },
         Shot::Headset => View { yaw: 0.2, pitch: 0.2, fov: 0.34, bounds: &[[-187., 0., -190.], [3., 0., -190.], [-187., 196., -190.], [3., 196., -190.]] },
     }
 }
 
+/// Повні габарити предметів у кадрі: за ними камера відступає, коли її обертають.
+fn boxes(s: Shot) -> &'static [[Vec3; 2]] {
+    const ALL: &[[Vec3; 2]] = &[[vec3(-163., 0., -74.), vec3(163., 40., 74.)], [vec3(190., 0., -44.), vec3(266., 38., 78.)], [vec3(-194., 0., -265.), vec3(10., 194., -115.)]];
+    match s { Shot::Overview | Shot::Rules => ALL, Shot::Keyboard => &ALL[..1], Shot::Mouse => &ALL[1..2], Shot::Headset => &ALL[2..] }
+}
+/// Підйом камери: від самого столу, але не під ним, і майже до погляду згори.
+const RISE: (f32, f32) = (0.05, 1.5);
+
 #[derive(Clone, Copy)]
-struct Cam { at: Vec3, dir: Vec3, dist: f32, fov: f32, sx: f32, sy: f32 }
+struct Cam { at: Vec3, yaw: f32, pitch: f32, dist: f32, fov: f32, sx: f32, sy: f32 }
 
 pub struct Scene {
     parts: Vec<Part>,
@@ -66,6 +74,8 @@ pub struct Scene {
     view: Mat4,
 }
 
+/// Напрям від предмета до камери.
+fn facing(yaw: f32, pitch: f32) -> Vec3 { vec3(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()) }
 fn place(x: f32, y: f32, z: f32, ry: f32, rx: f32) -> Mat4 { Mat4::from_translation(vec3(x, y, z)) * Mat4::from_rotation_y(ry) * Mat4::from_rotation_x(rx) }
 
 /// Стіл: дрібна сітка під предметами, щоб запечена тінь була гладкою, далі рідка.
@@ -85,13 +95,13 @@ fn floor() -> (Geo, (u32, u32)) {
 
 impl Scene {
     pub fn new(dev: &wgpu::Device, queue: &wgpu::Queue, out: wgpu::TextureFormat, low: bool) -> (Self, Renderer) {
-        const TILT: f32 = 0.085;
-        let base = [Mat4::IDENTITY, place(0.0, 15.0 + TILT.sin() * FRAME.z / 2.0, 0.0, 0.0, TILT), place(228.0, 1.2, 18.0, -0.16, 0.0), place(-92.0, 0.0, -190.0, 0.42, 0.0)];
+        // Мишка стоїть на ніжках, тож трохи над столом.
+        let base = [Mat4::IDENTITY, models::keyboard_base(), place(228.0, 0.6, 18.0, -0.16, 0.0), place(-92.0, 0.0, -190.0, 0.42, 0.0)];
         let (table, grid) = floor();
         let mut meshes = vec![table];
         let mut kb = models::keyboard(&mut meshes);
-        let mouse = models::mouse(&mut meshes, kb.atlas.logo);
-        let head = models::headset(&mut meshes);
+        let mouse = models::mouse(&mut meshes, kb.atlas.decals.logo);
+        let head = models::headset(&mut meshes, &kb.atlas.decals);
         let mut parts = vec![Part { flags: 1, shadow: false, ..Default::default() }];
         let (mut group, mut offsets) = (vec![0], [0; 4]);
         for (g, d) in [(1, &kb.dev), (2, &mouse.dev), (3, &head.dev)] {
@@ -102,7 +112,7 @@ impl Scene {
         let models: Vec<Mat4> = parts.iter().zip(&group).map(|(p, g)| base[*g] * p.local).collect();
         let set = |on: &[usize], center: Vec3, reach: f32| SetSpec { on: group.iter().map(|g| *g == 0 || on.contains(g)).collect(), center, reach };
         let sets = vec![set(&[1, 2, 3], vec3(30.0, 60.0, -60.0), 330.0), set(&[1], vec3(0.0, 10.0, 0.0), 185.0), set(&[2], vec3(228.0, 15.0, 18.0), 75.0), set(&[3], vec3(-92.0, 95.0, -190.0), 150.0)];
-        let atlas = std::mem::replace(&mut kb.atlas, crate::caps::Atlas { pixels: vec![], keys: HashMap::new(), frame: Vec4::ZERO, logo: Vec4::ZERO });
+        let atlas = std::mem::replace(&mut kb.atlas, crate::caps::Atlas { pixels: vec![], keys: HashMap::new(), frame: Vec4::ZERO, decals: Default::default() });
         // Кабель видно лише на сторінці клавіатури, тож у спільне світло він не входить.
         let r = Renderer::new(dev, queue, out, &meshes, &parts, &models, atlas, sets, grid, BG.map(render::untone), low);
         let zones = mouse.zones.iter().map(|z| std::mem::take(&mut meshes[mouse.dev.parts[*z].mesh])).collect();
@@ -135,8 +145,10 @@ impl Scene {
                 Role::None => {}
                 Role::Body => p.color = body,
                 Role::Seam => p.color = body * if dark { 0.25 } else { 0.45 },
-                Role::Side => (p.color, p.metal) = if dark { (rgb("#4a4d55"), 0.6) } else { (body * 0.86, 0.0) },
+                Role::Side => (p.color, p.metal) = if dark { (rgb("#3a3c42"), 0.5) } else { (body * 0.86, 0.0) },
                 Role::Shell => p.color = shell,
+                // Знаки: темніші за світлий корпус і світліші за темний.
+                Role::Shade => p.color = if shell.x < 0.3 { shell * 2.6 } else { shell * 0.62 },
                 Role::Cloth => p.color = cloth,
                 Role::Accent => p.color = accent,
             }
@@ -147,29 +159,49 @@ impl Scene {
     pub fn press(&mut self, id: u8) { self.down.entry(id).or_default().0 = true; self.fx.press(id); self.dirty = true; }
     pub fn release(&mut self, id: u8) { self.down.entry(id).or_default().0 = false; self.dirty = true; }
     pub fn release_all(&mut self) { for d in self.down.values_mut() { d.0 = false; } self.dirty = true; }
-    pub fn rotate(&mut self, dx: f32, dy: f32) { self.drag = [(self.drag[0] - dx * 0.006).clamp(-1.6, 1.6), (self.drag[1] + dy * 0.006).clamp(-0.75, 0.62)]; self.dirty = true; }
-    pub fn straighten(&mut self) { self.drag = [0.0; 2]; self.dirty = true; }
+    /// Навколо — скільки завгодно, угору й униз — у межах RISE.
+    pub fn rotate(&mut self, dx: f32, dy: f32) { let p = view_of(self.shot).pitch; self.drag = [self.drag[0] - dx * 0.008, (self.drag[1] + dy * 0.006).clamp(RISE.0 - p, RISE.1 - p)]; self.dirty = true; }
+    /// Точний ракурс для знімків, без обмежень для руки.
+    pub fn aim(&mut self, yaw: f32, pitch: f32) { self.drag = [yaw, pitch]; self.dirty = true; }
+    pub fn straighten(&mut self) {
+        // Повні оберти відкидаємо, щоб повернутися найкоротшим шляхом.
+        let k = (self.orbit[0] / TAU).round() * TAU;
+        self.orbit[0] -= k;
+        if let Some(c) = &mut self.cam { c.yaw -= k; }
+        self.drag = [0.0; 2];
+        self.dirty = true;
+    }
     pub fn go(&mut self, s: Shot) { if s != self.shot { self.shot = s; self.straighten(); } }
 
     /// Камера, з якої предмет щойно вміщається у своє місце.
     fn target(&self) -> Cam {
         let s = view_of(self.shot);
         let ([l, t, r, b], aspect) = (self.stage, self.size.0 / self.size.1);
-        let dir = |yaw: f32, pitch: f32| vec3(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
-        // Рамку рахуємо без обертання користувача, щоб предмет не «дихав».
-        let (home, k) = (dir(s.yaw, s.pitch), 1.0 / (s.fov / 2.0).tan());
-        let pts: Vec<Vec3> = s.bounds.iter().map(|p| Vec3::from(*p)).collect();
-        let (lo, hi) = pts.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
-        let (mut at, mut dist) = ((lo + hi) / 2.0, 800.0);
-        for _ in 0..10 {
-            let v = look(at + home * dist, at);
-            let (mut a, mut c) = (glam::Vec2::INFINITY, glam::Vec2::NEG_INFINITY);
-            for p in &pts { let q = v.transform_point3(*p); let q = glam::vec2(q.x * k / aspect, q.y * k) / -q.z; a = a.min(q); c = c.max(q); }
-            let m = (a + c) / 2.0 * dist / k;
-            at += v.inverse().transform_vector3(vec3(m.x * aspect, m.y, 0.0));
-            dist *= ((c.x - a.x) / 2.0 / (r - l)).max((c.y - a.y) / 2.0 / (b - t));
+        let k = 1.0 / (s.fov / 2.0).tan();
+        let fit = |pts: &[Vec3], dir: Vec3| {
+            let (lo, hi) = pts.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+            let (mut at, mut dist) = ((lo + hi) / 2.0, 1200.0);
+            for _ in 0..10 {
+                let v = look(at + dir * dist, at);
+                let (mut a, mut c) = (glam::Vec2::INFINITY, glam::Vec2::NEG_INFINITY);
+                for p in pts { let q = v.transform_point3(*p); let q = glam::vec2(q.x * k / aspect, q.y * k) / -q.z; a = a.min(q); c = c.max(q); }
+                let m = (a + c) / 2.0 * dist / k;
+                at += v.inverse().transform_vector3(vec3(m.x * aspect, m.y, 0.0));
+                dist *= ((c.x - a.x) / 2.0 / (r - l)).max((c.y - a.y) / 2.0 / (b - t));
+            }
+            (at, dist)
+        };
+        let (yaw, pitch) = (s.yaw + self.orbit[0], (s.pitch + self.orbit[1]).clamp(RISE.0, RISE.1));
+        let home: Vec<Vec3> = s.bounds.iter().map(|p| Vec3::from(*p)).collect();
+        let (mut at, mut dist) = fit(&home, facing(s.yaw, s.pitch));
+        // Що далі від звичного ракурсу, то більше зважаємо на справжні габарити з цього боку.
+        let turn = geom::smooth(0.0, 0.6, facing(yaw, pitch).angle_between(facing(s.yaw, s.pitch)));
+        if turn > 0.0 {
+            let pts: Vec<Vec3> = boxes(self.shot).iter().flat_map(|[a, b]| (0..8).map(move |i| vec3(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z }))).collect();
+            let (a, d) = fit(&pts, facing(yaw, pitch));
+            (at, dist) = (at.lerp(a, turn), dist + (d.max(dist) - dist) * turn);
         }
-        Cam { at, dir: dir(s.yaw + self.orbit[0], (s.pitch + self.orbit[1]).clamp(0.05, 1.5)), dist, fov: s.fov, sx: l + r - 1.0, sy: 1.0 - t - b }
+        Cam { at, yaw, pitch, dist, fov: s.fov, sx: l + r - 1.0, sy: 1.0 - t - b }
     }
     pub fn jump(&mut self) { self.cam = None; self.dusk = self.night as u8 as f32; self.orbit = self.drag; }
 
@@ -186,8 +218,8 @@ impl Scene {
         let to = self.target();
         let mut near3 = |a: Vec3, b: Vec3| vec3(near(a.x, b.x), near(a.y, b.y), near(a.z, b.z));
         let c = self.cam.unwrap_or(to);
-        let (at, dir) = (near3(c.at, to.at), near3(c.dir, to.dir));
-        let c = Cam { at, dir: dir.normalize(), dist: near(c.dist, to.dist), fov: near(c.fov, to.fov), sx: near(c.sx, to.sx), sy: near(c.sy, to.sy) };
+        let at = near3(c.at, to.at);
+        let c = Cam { at, yaw: near(c.yaw, to.yaw), pitch: near(c.pitch, to.pitch), dist: near(c.dist, to.dist), fov: near(c.fov, to.fov), sx: near(c.sx, to.sx), sy: near(c.sy, to.sy) };
         self.cam = Some(c);
 
         let set = match self.shot { Shot::Overview | Shot::Rules => 0, Shot::Keyboard => 1, Shot::Mouse => 2, Shot::Headset => 3 };
@@ -228,12 +260,12 @@ impl Scene {
             let p = &mut self.parts[m + i];
             if n < 2 { (p.alpha, p.color, p.hidden) = (on * 0.34, vec3(0.93, 0.55, 0.22), on == 0.0); } else { p.hi = vec3(0.95, 0.5, 0.15) * on; }
         }
-        self.parts[m + self.mouse.led].emit = if self.asleep[1] { Vec3::ZERO } else { vec3(0.25, 1.6, 3.4) };
+        self.parts[m + self.mouse.led].emit = if self.asleep[1] { Vec3::ZERO } else { vec3(0.12, 0.9, 1.9) };
         self.parts[h + self.head.led].emit = if self.asleep[2] { Vec3::ZERO } else { vec3(0.4, 2.6, 1.0) };
         for (i, p) in self.parts.iter().enumerate() { self.models[i] = self.base[self.group[i]] * p.local; }
 
         let (near, far, t) = (20.0, 9000.0, 1.0 / (c.fov / 2.0).tan());
-        self.eye = c.at + c.dir * c.dist;
+        self.eye = c.at + facing(c.yaw, c.pitch) * c.dist;
         // Перспектива зі зсувом центра кадру.
         self.proj = Mat4::from_cols(Vec4::new(t * self.size.1 / self.size.0, 0., 0., 0.), Vec4::new(0., t, 0., 0.), Vec4::new(-c.sx, -c.sy, far / (near - far), -1.0), Vec4::new(0., 0., near * far / (near - far), 0.));
         self.view = look(self.eye, c.at);
@@ -241,6 +273,8 @@ impl Scene {
         live
     }
 
+    /// Наскільки камеру відвернули від звичного ракурсу, радіани.
+    pub fn turned(&self) -> f32 { let v = view_of(self.shot); self.cam.map_or(0.0, |c| facing(c.yaw, c.pitch).angle_between(facing(v.yaw, v.pitch))) }
     /// Точка світу → частка вікна.
     fn project(&self, p: Vec3) -> (f32, f32) { let q = (self.proj * self.view).project_point3(p); (q.x * 0.5 + 0.5, 0.5 - q.y * 0.5) }
     pub fn button_point(&self, i: usize) -> (f32, f32) { self.project(self.base[2].transform_point3(self.mouse.points[i])) }

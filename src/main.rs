@@ -37,6 +37,19 @@ fn snapshots(dir: &str, w: u32, h: u32, low: bool) {
     let tex = dev.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
     let view = tex.create_view(&Default::default());
     let shots = [("overview", Shot::Overview, [0.05, 0.12, 0.95, 0.84]), ("keyboard", Shot::Keyboard, [0.09, 0.11, 0.91, 0.54]), ("mouse", Shot::Mouse, [0.2, 0.17, 0.52, 0.86]), ("headset", Shot::Headset, [0.06, 0.16, 0.5, 0.9])];
+    // Ті самі предмети з інших боків: (знімок, рискання, підйом).
+    let turned = [("mouse_top", 2, 0.36, 0.68), ("mouse_side", 2, -1.21, -0.32), ("mouse_nose", 2, -2.2, -0.3), ("headset_side", 3, -1.6, 0.0), ("headset_front", 3, 0.22, -0.1), ("keyboard_side", 1, 1.0, -0.7), ("keyboard_top", 1, 0.0, 0.5)];
+    for (name, i, yaw, pitch) in turned {
+        (scene.shot, scene.stage, scene.night) = (shots[i].1, [0.05, 0.08, 0.95, 0.92], false);
+        scene.aim(yaw, pitch);
+        scene.jump();
+        let mut e = dev.create_command_encoder(&Default::default());
+        scene.frame(0.05, (w, h), &mut r, &mut e);
+        r.present(&mut e, &view);
+        queue.submit([e.finish()]);
+        win::save(&gpu, &tex, &format!("{dir}/n_{name}.png"));
+    }
+    scene.straighten();
     for (name, shot, stage) in shots {
         for night in [false, true] {
             (scene.shot, scene.stage, scene.night) = (shot, stage, night);

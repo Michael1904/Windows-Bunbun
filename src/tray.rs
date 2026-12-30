@@ -87,7 +87,7 @@ impl Worker {
     }
 }
 
-struct Ui { icon: NOTIFYICONDATAW, tx: Sender<Task>, told: bool, created: u32 }
+struct Ui { icon: NOTIFYICONDATAW, tx: Sender<Task>, created: u32 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
 fn with(f: impl FnOnce(&mut Ui)) { UI.with(|u| if let Ok(mut u) = u.try_borrow_mut() && let Some(u) = &mut *u { f(u) }) }
 
@@ -97,11 +97,11 @@ fn put(to: &mut [u16], s: &str) {
     for c in s.encode_utf16().take(n) { to[i] = c; i += 1; }
     to[i] = 0;
 }
-fn say(u: &mut Ui, title: &str, text: &str, warn: Option<bool>) {
+fn say(u: &mut Ui, title: &str, text: &str, warn: bool) {
     u.icon.uFlags = NIF_INFO;
     put(&mut u.icon.szInfoTitle, title);
     put(&mut u.icon.szInfo, text);
-    u.icon.dwInfoFlags = match warn { None => NIIF_NONE, Some(false) => NIIF_INFO, Some(true) => NIIF_WARNING };
+    u.icon.dwInfoFlags = if warn { NIIF_WARNING } else { NIIF_INFO };
     // SAFETY: структура заповнена й належить нам.
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &u.icon); }
 }
@@ -136,7 +136,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         // SAFETY: вказівник створив Worker::post саме для цього повідомлення.
         WM_NOTE => { let n = unsafe { Box::from_raw(l as *mut Note) }; with(|u| match *n {
             Note::Tip(s) => { put(&mut u.icon.szTip, &s); u.icon.uFlags = NIF_TIP; unsafe { Shell_NotifyIconW(NIM_MODIFY, &u.icon); } }
-            Note::Say { title, text, warn } => say(u, &title, &text, Some(warn)),
+            Note::Say { title, text, warn } => say(u, &title, &text, warn),
         }) }
         WM_DESTROY => { with(|u| unsafe { Shell_NotifyIconW(NIM_DELETE, &u.icon); }); unsafe { PostQuitMessage(0) } }
         // Провідник перезапустився: іконку треба додати знову.
@@ -153,7 +153,7 @@ pub fn run(quiet: bool) {
         if !quiet { unsafe { AllowSetForegroundWindow(ASFW_ANY); } Signal::send(sys::TRAY); }
         return;
     }
-    let (config, hidden) = (Signal::create(sys::CONFIG).0, Signal::create(sys::HIDDEN).0);
+    let config = Signal::create(sys::CONFIG).0;
     // SAFETY: стандартне приховане вікно для повідомлень трея; усі рядки живуть довше за виклики.
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -168,16 +168,15 @@ pub fn run(quiet: bool) {
         let worker = Worker { cfg: Config::load(), hwnd: hwnd as isize, charge: [None; 3], warned: HashMap::new(), before: None, active: None, want: None };
         std::thread::spawn(move || worker.run(rx));
         let _ = tx.send(Task::Focus(sys::exe_of(GetForegroundWindow())));
-        UI.with(|u| *u.borrow_mut() = Some(Ui { icon, tx, told: false, created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) }));
+        UI.with(|u| *u.borrow_mut() = Some(Ui { icon, tx, created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) }));
         with(show_icon);
         let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(focus), 0, 0, WINEVENT_OUTOFCONTEXT);
         if !quiet { reveal(); }
-        let handles = [me.0, config.0, hidden.0];
+        let handles = [me.0, config.0];
         'main: loop {
-            match MsgWaitForMultipleObjectsEx(3, handles.as_ptr(), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) {
+            match MsgWaitForMultipleObjectsEx(2, handles.as_ptr(), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) {
                 0 => reveal(),
                 1 => with(|u| { let _ = u.tx.send(Task::Config); }),
-                2 => with(|u| if !u.told { u.told = true; say(u, "Bunbun лишається в треї", "Щоб закрити зовсім, вибери «Вийти» в меню іконки.", None); }),
                 WAIT_FAILED => break,
                 _ => {
                     let mut m = zeroed();

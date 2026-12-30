@@ -41,7 +41,9 @@ pub struct Renderer {
     main_bg: BindGroup, depth_bg: BindGroup, shadow: TextureView, glow: Texture,
     opaque: RenderPipeline, masked: RenderPipeline, blend: RenderPipeline, depth: RenderPipeline, depth_mask: RenderPipeline,
     bright: RenderPipeline, down: RenderPipeline, up: RenderPipeline, last: RenderPipeline, post_bgl: BindGroupLayout, linear: Sampler,
-    target: Option<Target>, hdr: TextureFormat, scale: f32,
+    target: Option<Target>, hdr: TextureFormat, low: bool,
+    /// Повна чіткість: на вбудованій відеокарті лише для нерухомої сцени.
+    pub fine: bool,
 }
 
 /// Обернена до кривої tone() з post.wgsl: яка яскравість стане цим кольором на екрані.
@@ -94,7 +96,7 @@ fn bind(dev: &Device, layout: &BindGroupLayout, list: &[BindingResource]) -> Bin
 }
 
 /// Для вбудованої відеокарти: менше проб тіні.
-fn quality(src: &str, low: bool) -> String { if low { src.replace("NEAR = 14", "NEAR = 6").replace("TAPS = 28", "TAPS = 10") } else { src.into() } }
+fn quality(src: &str, low: bool) -> String { if low { src.replace("NEAR = 12", "NEAR = 6").replace("TAPS = 18", "TAPS = 10") } else { src.into() } }
 
 impl Renderer {
     pub fn new(dev: &Device, queue: &Queue, out: TextureFormat, geos: &[Geo], parts: &[Part], models: &[Mat4], atlas: Atlas, specs: Vec<SetSpec>, floor: (u32, u32), table: [Vec3; 2], low: bool) -> Self {
@@ -128,7 +130,7 @@ impl Renderer {
         }
         drop(px);
         let linear = dev.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, mipmap_filter: MipmapFilterMode::Linear, ..Default::default() });
-        let sharp = dev.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, mipmap_filter: MipmapFilterMode::Linear, anisotropy_clamp: 8, ..Default::default() });
+        let sharp = dev.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, mipmap_filter: MipmapFilterMode::Linear, anisotropy_clamp: 16, ..Default::default() });
         let cmp = dev.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, compare: Some(CompareFunction::LessEqual), ..Default::default() });
 
         // Точки запікання: перша в кожному наборі — відкрите небо для порівняння.
@@ -192,7 +194,7 @@ impl Renderer {
         let post = |fs: &str, f: TextureFormat, b: Option<BlendState>| pipe(&sp, "full", Some(fs), &lp, &[], Some(f), b, None, 1, false);
         let (bright, down, up, last) = (post("bright", hdr, None), post("down", hdr, None), post("up", hdr, Some(add)), post("final_fs", out, None));
 
-        let me = Self { dev: dev.clone(), queue: queue.clone(), meshes, vb, ib, sets, frame, inst: inst.clone(), pass, main_bg, depth_bg, shadow, glow, opaque, masked, blend, depth, depth_mask, bright, down, up, last, post_bgl, linear: linear.clone(), target: None, hdr, scale: if low { 0.75 } else { 1.0 } };
+        let me = Self { dev: dev.clone(), queue: queue.clone(), meshes, vb, ib, sets, frame, inst: inst.clone(), pass, main_bg, depth_bg, shadow, glow, opaque, masked, blend, depth, depth_mask, bright, down, up, last, post_bgl, linear: linear.clone(), target: None, hdr, low, fine: true };
 
         // ── Запікання ──
 
@@ -274,7 +276,8 @@ impl Renderer {
 
     /// Малює сцену в проміжну текстуру; на екран її переносить present.
     pub fn render(&mut self, e: &mut CommandEncoder, size: (u32, u32), f: &Frame) {
-        self.resize(((size.0 as f32 * self.scale) as u32, (size.1 as f32 * self.scale) as u32));
+        let k = if !self.low { 1.5 } else if self.fine { 1.0 } else { 0.75 };
+        self.resize(((size.0 as f32 * k) as u32, (size.1 as f32 * k) as u32));
         let t = self.target.as_ref().unwrap();
         let s = &self.sets[f.set];
         self.instances(f.parts, f.models, f.set);
@@ -292,7 +295,8 @@ impl Renderer {
         }
         self.depth_pass(e, &self.shadow, &self.depth_bg, 0, f.parts, s);
         {
-            let bg = Color { r: table.x as f64, g: table.y as f64, b: table.z as f64, a: 1.0 };
+            let k = (1.0 + table.max_element()) as f64;
+            let bg = Color { r: table.x as f64 / k, g: table.y as f64 / k, b: table.z as f64 / k, a: 1.0 };
             let mut r = e.begin_render_pass(&RenderPassDescriptor { label: None, color_attachments: &[Some(RenderPassColorAttachment { view: &t.color, depth_slice: None, resolve_target: Some(&t.hdr), ops: Operations { load: LoadOp::Clear(bg), store: StoreOp::Discard } })], depth_stencil_attachment: Some(RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(Operations { load: LoadOp::Clear(1.0), store: StoreOp::Discard }), stencil_ops: None }), timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
             r.set_bind_group(0, &self.main_bg, &[]);
             r.set_index_buffer(self.ib.slice(..), IndexFormat::Uint32);

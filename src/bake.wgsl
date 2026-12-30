@@ -35,10 +35,10 @@ struct Vert { pos: vec4f, nor: vec4f };
   if (g.x >= R.y) { return; }
   let i = g.x; var a = sum[i * 2u]; var b = sum[i * 2u + 1u];
   // Вузли столу під предметами темні й на краю дали б зубчики: беремо світло відкритих сусідів.
-  let open = sum[0].w * .3;
+  let open = sum[0].w * .4;
   if (g.x > 0u && g.x <= R.z * R.w && a.w < open) {
     let at = vec2i(i32((g.x - 1u) % R.z), i32((g.x - 1u) / R.z)); var sa = vec4f(0.); var sb = vec4f(0.); var w = 0.;
-    for (var y = -4; y <= 4; y++) { for (var x = -4; x <= 4; x++) {
+    for (var y = -9; y <= 9; y++) { for (var x = -9; x <= 9; x++) {
       let p = at + vec2i(x, y);
       if (any(p < vec2i(0)) || p.x >= i32(R.z) || p.y >= i32(R.w)) { continue; }
       let j = (1u + u32(p.y) * R.z + u32(p.x)) * 2u;

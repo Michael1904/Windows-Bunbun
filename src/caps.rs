@@ -101,7 +101,7 @@ fn esc(g: &mut G) {
     for (x, y, s) in [(24.0f32, 34.0f32, 4.5f32), (70.0, 42.0, 3.8), (27.0, 17.0, 3.0)] {
         g.path(&format!("M{x} {} Q{x} {y} {} {y} Q{x} {y} {x} {} Q{x} {y} {} {y} Q{x} {y} {x} {}Z", y - s, x + s, y + s, x - s, y - s), CLOUD, INK, 1.0);
     }
-    g.path("M0 62 Q8 48 19 52 Q30 45 37 56 Q44 57 45 67 Q48 58 57 59 Q64 49 74 56 Q86 52 90 62 L100 66 V104 H0Z", CLOUD, INK, 2.0);
+    g.path("M-6 62 Q8 48 19 52 Q30 45 37 56 Q44 57 45 67 Q48 58 57 59 Q64 49 74 56 Q86 52 90 62 L106 66 V108 H-6Z", CLOUD, INK, 2.0);
 }
 fn sign(g: &mut G) {
     g.path("M33 19 L44 17 L40 66 L25 65Z", "#c99258", INK, 1.8);
@@ -134,11 +134,12 @@ fn aloe(g: &mut G) {
 }
 
 fn cap(g: &mut G, k: &Key) {
-    let (paper, ink) = match k.tone { Tone::Cream => ("#ebe4d6", "#7f8cb2"), Tone::Blue => ("#8f9cc2", "#f3efe6"), Tone::Green => ("#5d8a6d", "#f3efe6"), Tone::Art => (SKY, INK) };
+    let (paper, ink) = match k.tone { Tone::Cream => ("#ebe4d6", "#5b6a9e"), Tone::Blue => ("#8f9cc2", "#f3efe6"), Tone::Green => ("#5d8a6d", "#f3efe6"), Tone::Art => (SKY, INK) };
     g.rect(0.0, 0.0, k.w * 100.0, 100.0, paper);
     match k.id { 0 => return esc(g), 4 => return lshift(g), 9 => return plant(g), 14 => return sign(g), 15 => return rabbit(g), 21 => return aloe(g), 35 => return space(g), 79 => return backspace(g), _ => {} }
+    // Написи трохи нижче від ребра ковпачка, щоб не загиналися на задній бік.
     let l = k.legend.as_str();
-    match l {
+    g.group("translate(1 5)".into(), |g| match l {
         "↑" => g.arrow(50.0, 42.0, 0.0, -1.0, 13.0, ink),
         "↓" => g.arrow(50.0, 42.0, 0.0, 1.0, 13.0, ink),
         "←" => g.arrow(50.0, 42.0, -1.0, 0.0, 13.0, ink),
@@ -152,19 +153,23 @@ fn cap(g: &mut G, k: &Key) {
         _ if l.len() == 1 => g.text(l, 23.0, 40.0, 31.0, ink, false),
         _ if l.starts_with('F') && l != "Fn" => g.text(l, 24.0, 46.0, if l.len() > 2 { 21.0 } else { 22.0 }, ink, false),
         _ => g.text(l, 23.0, 48.0, 20.0, ink, false),
-    }
+    });
     if k.id == 27 || k.id == 45 { let _ = write!(g.0, r##"<rect x="40" y="68" width="20" height="4" rx="2" fill="#cfc7b6"/>"##); }
 }
 
 pub const ATLAS: (u32, u32) = (4096, 2048);
 const PX: f32 = 208.0;
 
+/// Дрібні знаки, вирізані за яскравістю.
+#[derive(Clone, Copy, Default)]
+pub struct Decals { pub logo: Vec4, pub power: Vec4, pub bluetooth: Vec4, pub mic: Vec4, pub name: Vec4, pub aula: Vec4 }
+
 pub struct Atlas {
     pub pixels: Vec<u8>,
     /// Прямокутник клавіші: зсув і розмір у частках атласу.
     pub keys: HashMap<u8, Vec4>,
     pub frame: Vec4,
-    pub logo: Vec4,
+    pub decals: Decals,
 }
 
 /// frame — розмір верху рамки в мм; cut — отвори в тих самих координатах; slot — щілина смуги (x, z, довжина).
@@ -192,7 +197,26 @@ pub fn atlas(frame: Vec2, cut: &[Vec<Vec2>], slot: (f32, f32, f32)) -> Atlas {
     let _ = write!(g.0, r##"<rect x="{}" y="{}" width="3" height="{}" rx="1.5" fill="#000"/></svg>"##, slot.0 - 1.5, slot.1 - slot.2 / 2.0, slot.2);
     // Знак на спинці мишки.
     let lx = fw + 32.0;
-    let _ = write!(g.0, r##"<svg x="{lx}" y="{y}" width="384" height="384" viewBox="0 0 256 256"><rect width="256" height="256" fill="#000"/><path d="M{} {} A84 84 0 1 1 128 44" fill="none" stroke="#fff" stroke-width="44" stroke-linecap="butt"/><path d="M138 106 H234 V194 H190 V150 H138Z" fill="#fff"/></svg></svg>"##, 128.0 + 84.0 * (0.42 * std::f32::consts::PI).cos(), 128.0 + 84.0 * (0.42 * std::f32::consts::PI).sin());
+    let _ = write!(g.0, r##"<svg x="{lx}" y="{y}" width="384" height="384" viewBox="0 0 256 256"><rect width="256" height="256" fill="#000"/><path d="M128 212 A84 84 0 0 1 128 44" fill="none" stroke="#fff" stroke-width="44" stroke-linecap="butt"/><path d="M128 106 H232 V204 H182 V152 H128Z" fill="#fff"/></svg>"##);
+    // Знаки на кнопках навушників, напис на обідку й на приймачі: по 192 пікселі заввишки.
+    let (mut at, mut line) = (lx + 384.0 + 32.0, y);
+    let mut decal = |w: f32, art: &str| {
+        // Не вміщається в рядок — переносимо, інакше край атласу обріже знак.
+        if at + w * 1.92 > aw { (at, line) = (lx + 384.0 + 32.0, line + 192.0 + 32.0); }
+        let _ = write!(g.0, r##"<svg x="{at}" y="{line}" width="{}" height="192" viewBox="0 0 {w} 100"><rect width="{w}" height="100" fill="#000"/><g fill="none" stroke="#fff" stroke-width="9">{art}</g></svg>"##, w * 1.92);
+        at += w * 1.92 + 32.0;
+        place(at - w * 1.92 - 32.0, line, w * 1.92, 192.0)
+    };
+    let word = |s: &str, x: f32| format!(r##"<text x="{x}" y="80" text-anchor="middle" font-family="Arial" font-weight="700" font-size="84" fill="#fff" stroke="none">{s}</text>"##);
+    let decals = Decals {
+        logo: place(lx, y, 384.0, 384.0),
+        power: decal(100.0, r#"<path d="M50 14 V46 M31 25 A32 32 0 1 0 69 25"/>"#),
+        bluetooth: decal(100.0, r#"<path d="M28 32 L70 68 L50 86 V14 L70 32 L28 68"/>"#),
+        mic: decal(100.0, r#"<rect x="37" y="12" width="26" height="46" rx="13"/><path d="M22 44 Q22 72 50 72 Q78 72 78 44 M50 72 V90"/>"#),
+        name: decal(320.0, &word("G325", 160.0)),
+        aula: decal(320.0, r#"<path d="M20 82 L58 22 L84 82 M104 22 V68 Q104 80 116 80 H146 Q158 80 158 68 V22 M184 22 V80 H226 M232 82 L268 22 L298 82" stroke-width="13"/>"#),
+    };
+    g.0 += "</svg>";
     // Лише потрібний шрифт: перебір усіх системних коштує пам'яті й часу.
     let fonts = usvg::FontdbResolver::new(|| {
         let mut db = usvg::fontdb::Database::new();
@@ -202,5 +226,5 @@ pub fn atlas(frame: Vec2, cut: &[Vec<Vec2>], slot: (f32, f32, f32)) -> Atlas {
     let tree = usvg::Tree::from_str(&g.0, &usvg::Options::default(), &usvg::Resolvers { font: &fonts, ..Default::default() }).expect("малюнки ковпачків");
     let mut map = tiny_skia::Pixmap::new(ATLAS.0, ATLAS.1).unwrap();
     resvg::render(&tree, tiny_skia::Transform::identity(), &mut map.as_mut());
-    Atlas { pixels: map.take(), keys, frame: place(0.0, y, fw, fh), logo: place(lx, y, 384.0, 384.0) }
+    Atlas { pixels: map.take(), keys, frame: place(0.0, y, fw, fh), decals }
 }

@@ -52,7 +52,9 @@ impl Gui {
             let (sc, r) = &mut **s;
             self.state.sync(sc);
             let fresh = self.size != size;
-            if self.live || sc.dirty || fresh { self.live = sc.frame(dt, size, r, &mut e); }
+            // Рух малюємо швидко, а коли все завмерло, — ще раз начисто.
+            let clean = !self.live && !r.fine;
+            if self.live || sc.dirty || fresh || clean { r.fine = !self.live; self.live = sc.frame(dt, size, r, &mut e); }
             self.size = size;
             r.present(&mut e, to);
             self.shown = (self.shown + dt * 3.0).min(1.0);
@@ -69,7 +71,7 @@ impl Gui {
         for id in &out.textures_delta.free { self.paint.free_texture(id); }
         out.textures_delta.clear();
         let ask = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        let again = self.live || self.scene.as_ref().is_some_and(|s| s.0.dirty) || (self.scene.is_some() && self.shown < 1.0);
+        let again = self.live || self.scene.as_ref().is_some_and(|s| s.0.dirty || !s.1.fine) || (self.scene.is_some() && self.shown < 1.0);
         (out.platform_output, if again { Duration::ZERO } else { ask })
     }
 }
@@ -198,7 +200,6 @@ impl ApplicationHandler<Msg> for App {
             WindowEvent::RedrawRequested => return o.draw(),
             WindowEvent::CloseRequested => {
                 // Хрестик ховає в трей: звідти працюють нагадування й правила.
-                Signal::send(sys::HIDDEN);
                 if o.gui.state.cfg_dirty { o.gui.state.save_cfg(); }
                 o.hidden = true;
                 o.win.set_visible(false);
@@ -285,6 +286,8 @@ pub fn script(file: &str, dir: &str, size: (u32, u32), scale: f32, low: bool) {
                 }
             }
             "key" => { let u: u8 = arg.parse().unwrap(); for d in [true, false] { if g.state.rec.is_some() { g.state.record(u, d); } else if let (Some(k), Some(s)) = (key_by_usage(u), &mut g.scene) { if d { s.0.press(k) } else { s.0.release(k) } } step(&mut g, &rx, vec![], 0.03); std::thread::sleep(Duration::from_millis(30)); } }
+            // Обертання сцени, як мишкою: пікселі вбік і вниз; без чисел — подвійне клацання.
+            "turn" => if let Some(s) = &mut g.scene { match arg.split_once(' ') { Some((x, y)) => s.0.rotate(x.parse().unwrap(), y.parse().unwrap()), None => s.0.straighten() } },
             // Лише для знімка: у налаштування не потрапляє.
             "theme" => g.state.cfg.theme = arg.into(),
             "expect" => { ok = find(arg).is_some(); }

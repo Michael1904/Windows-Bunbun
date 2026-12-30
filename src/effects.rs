@@ -55,6 +55,28 @@ impl Default for Effects {
     }
 }
 
+/// Мініатюри всіх ефектів: кожна живе своїм життям, реактивні натискають клавіші самі.
+#[derive(Default)]
+pub struct Demos { list: HashMap<u8, (Effects, f32)> }
+impl Demos {
+    pub fn step(&mut self, dt: f32, l: &Light, colors: &HashMap<u8, Vec3>) -> &[Vec3] {
+        let (fx, wait) = self.list.entry(l.effect).or_default();
+        // Перший показ одразу з картинкою, а не з чорної клавіатури.
+        let first = fx.effect != l.effect;
+        for _ in 0..if first { 40 } else { 1 } {
+            let dt = if first { 0.05 } else { dt };
+            fx.step(dt, l, colors);
+            *wait -= dt;
+            if matches!(l.effect, 4 | 7 | 12) && *wait <= 0.0 {
+                let i = (fx.random() * KEYS.len() as f32) as usize % KEYS.len();
+                fx.press(KEYS[i].id);
+                *wait = if l.effect == 12 { 0.16 } else { 0.9 };
+            }
+        }
+        &fx.out
+    }
+}
+
 impl Effects {
     fn random(&mut self) -> f32 {
         self.seed ^= self.seed << 13;

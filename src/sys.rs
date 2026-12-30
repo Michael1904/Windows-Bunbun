@@ -31,7 +31,6 @@ pub const TRAY: &str = "bunbun-window";
 pub const SHOW: &str = "bunbun-show";
 pub const QUIT: &str = "bunbun-quit";
 pub const CONFIG: &str = "bunbun-config";
-pub const HIDDEN: &str = "bunbun-hidden";
 pub const DPI: &str = "bunbun-dpi";
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

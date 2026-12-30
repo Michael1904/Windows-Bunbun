@@ -105,6 +105,32 @@ pub fn btn(ui: &mut Ui, s: &str, kind: Kind, on: bool) -> bool {
 }
 pub fn chip(ui: &mut Ui, s: &str, on: bool) -> bool { btn(ui, s, Kind::Chip, on) }
 
+/// Картка ефекту: клавіатура в мініатюрі й назва під нею. keys — прямокутники клавіш у частках картинки та їхні кольори.
+pub fn tile(ui: &mut Ui, name: &str, w: f32, on: bool, keys: impl Iterator<Item = (Rect, Color32)>) -> bool {
+    let p = pal();
+    let pic = vec2(w - 8.0, (w - 8.0) * 0.4);
+    let (r, re) = ui.allocate_exact_size(vec2(w, pic.y + 28.0), Sense::click());
+    if ui.is_rect_visible(r) {
+        ui.painter().rect_filled(r, 10.0, if on { p.pick } else if re.hovered() { tilt(p.inset) } else { p.inset });
+        let b = Rect::from_min_size(r.min + vec2(4.0, 4.0), pic);
+        ui.painter().rect_filled(b, 6.0, c(0x10131b));
+        let b = b.shrink2(vec2(4.0, 3.5));
+        let at = |k: Rect| Rect::from_min_max(b.min + k.min.to_vec2() * b.size(), b.min + k.max.to_vec2() * b.size());
+        // Одна сітка на всю картинку: сотні клавіш малюються одним викликом.
+        let mut m = Mesh::default();
+        let keys: Vec<_> = keys.collect();
+        for (k, col) in &keys { m.add_colored_rect(at(*k).expand(1.0), mix(c(0x10131b), *col, 0.45)); }
+        for (k, col) in &keys { m.add_colored_rect(at(*k).shrink(0.4), mix(*col, Color32::WHITE, 0.12)); }
+        ui.painter().add(m);
+        let ink = if on { p.on_pick } else { p.ink };
+        let g = ui.painter().layout_no_wrap(name.into(), if on { semi(12.0) } else { font(12.0) }, ink);
+        ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.bottom() - 12.5 - g.size().y / 2.0), g, ink);
+        ring(ui, &re, r, 10.0);
+    }
+    if ui.is_enabled() { spot(name, r); }
+    re.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
 /// Перемикач із кількох варіантів; повертає вибраний.
 pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, label: &str, list: &[(T, String)], now: T) -> Option<T> {
     if !label.is_empty() { text(ui, label); }

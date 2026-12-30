@@ -1,5 +1,5 @@
 //! Сторінки вікна.
-use crate::{keyboard::Link, data::*, keyboard::*, kit::*, scene::{Hit, Scene, Shot}, state::{Dev, State, Tab}, store::Rule};
+use crate::{keyboard::Link, data::*, keyboard::*, kit::*, scene::{Hit, Scene, Shot}, state::{Dev, State, Tab, shine, vec}, store::Rule};
 use egui::*;
 use std::time::{Duration, Instant};
 
@@ -58,7 +58,11 @@ fn callout(i: usize, full: Rect) -> Rect {
     Rect::from_min_size(pos2(if left { full.left() + 18.0 } else { full.right() - 582.0 }, full.top() + full.height() * y), vec2(172.0, 50.0))
 }
 fn leaders(ui: &Ui, full: Rect, sc: &Scene) {
-    let q = ui.painter();
+    // Коли мишку розвернули, лінії перехрещувалися б, тож вони тануть; самі підписи лишаються.
+    let show = 1.0 - ((sc.turned() - 0.5) / 0.4).clamp(0.0, 1.0);
+    if show == 0.0 { return; }
+    let mut q = ui.painter().clone();
+    q.multiply_opacity(show);
     for i in 0..6 {
         let ((x, y), r) = (sc.button_point(i), callout(i, full));
         let to = pos2(full.left() + x * full.width(), full.top() + y * full.height());
@@ -173,14 +177,40 @@ fn light_slider(ui: &mut Ui, s: &mut State, l: &KeyboardLight, label: &str, g: R
     let with = |v| { let mut n = l.clone(); put(&mut n, v); n };
     match slider(ui, label, g, now, show) { Act::Preview(v) => s.preview = Some(with(v)), Act::Commit(v) => s.set_light(with(v)), Act::None => {} }
 }
+/// Живі мініатюри: колір і швидкість ті, з якими ефект справді ввімкнеться, а яскравість завжди повна, щоб його було видно.
+fn effect_tiles(ui: &mut Ui, s: &mut State, now: u8) {
+    const STEP: Duration = Duration::from_millis(50);
+    let moving = ui.input(|i| i.focused);
+    let past = s.demo_at.elapsed();
+    let dt = if moving && past >= STEP { s.demo_at = Instant::now(); past.as_secs_f32().min(0.2) } else { 0.0 };
+    if moving { ui.ctx().request_repaint_after(STEP.saturating_sub(s.demo_at.elapsed())); }
+    let colors = s.paint.as_ref().or(s.kb.as_ref().map(|k| &k.colors)).map(|m| m.iter().map(|(i, c)| (*i, vec(*c))).collect()).unwrap_or_default();
+    let gap = 6.0;
+    let room = ui.available_width();
+    let n = ((room + gap) / (92.0 + gap)).floor().max(1.0);
+    let w = ((room - gap * (n - 1.0)) / n).floor();
+    let mut pick = None;
+    ui.spacing_mut().item_spacing.y = gap;
+    wrap(ui, |ui| for x in &EFFECTS {
+        let Some(l) = s.light_of(x.id) else { continue };
+        let lit = s.demos.step(dt, &crate::effects::Light { brightness: 9, ..shine(&l) }, &colors);
+        let keys = KEYS.iter().zip(lit).map(|(k, c)| {
+            let dark = glam::vec3(0.15, 0.17, 0.22);
+            let c = (dark + (c.powf(0.8) - dark).max(glam::Vec3::ZERO)).min(glam::Vec3::ONE) * 255.0;
+            (Rect::from_min_max(pos2(k.x / W, k.y / H), pos2((k.x + k.w) / W, (k.y + 1.0) / H)), Color32::from_rgb(c.x as u8, c.y as u8, c.z as u8))
+        });
+        if tile(ui, x.name, w, x.id == now, keys) && x.id != now { pick = Some(x.id); }
+    });
+    if let Some(id) = pick { s.pick_effect(id); }
+}
 fn light_tab(ui: &mut Ui, s: &mut State) {
     let l = s.kb.as_ref().unwrap().light.clone();
     let e = EFFECTS.iter().find(|x| x.id == l.effect);
     let (plus, plain) = (|v: f32| format!("{}", v + 1.0), |v: f32| format!("{v}"));
-    cols(ui, &[1.35, 1.0, 1.0], |ui, i| match i {
+    cols(ui, &[2.3, 1.0, 1.0], |ui, i| match i {
         0 => {
             h3(ui, "Ефект");
-            wrap(ui, |ui| for x in &EFFECTS { if chip(ui, x.name, x.id == l.effect) && x.id != l.effect { s.pick_effect(x.id); } });
+            effect_tiles(ui, s, l.effect);
             if e.is_some_and(|e| e.tap) { note(ui, "Реагує на натискання. Натисни щось: сцена покаже те саме."); }
         }
         1 => {

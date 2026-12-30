@@ -48,11 +48,19 @@ pub struct State {
     pub toast: Option<(String, bool, Instant)>,
     /// Підсвітка, поки повзунок ще тягнуть.
     pub preview: Option<KeyboardLight>,
+    /// Мініатюри ефектів і час їхнього останнього кроку.
+    pub demos: effects::Demos,
+    pub demo_at: Instant,
     read_at: Instant,
     kb_at: Instant,
 }
 
 pub fn vec(c: Rgb) -> Vec3 { Vec3::from(c.map(|v| v as f32 / 255.0)) }
+/// Підсвітка клавіатури в тому вигляді, який розуміє прев'ю.
+pub fn shine(l: &KeyboardLight) -> effects::Light {
+    let s = l.strip;
+    effects::Light { effect: l.effect, brightness: l.brightness, speed: l.speed, slot: l.slot, reverse: l.reverse, color: vec(l.color), strip: effects::Strip { mode: s.mode, color: s.color as usize, brightness: s.brightness, speed: s.speed } }
+}
 
 impl State {
     pub fn new(back: Arc<dyn Fn(Then) + Send + Sync>) -> Self {
@@ -61,7 +69,7 @@ impl State {
         let mut eq = [0.0; 10];
         if let Some(b) = &cfg.eq { for (e, b) in eq.iter_mut().zip(b) { *e = b.gain as f32; } }
         let now = Instant::now();
-        Self { tx, back, page: Shot::Overview, width: 1320.0, cfg, cfg_dirty: false, autostart: sys::autostart(), ghub: sys::ghub(), kb: None, mouse: None, mem: None, draft: None, head: None, err: [None, None, None], pend: [0; 3], tab: Tab::Light, layer: 0, selected: None, brush: [255, 157, 60], paint: None, keys: Default::default(), macros: vec![], cur: 0, rec: None, eq, sure: None, toast: None, preview: None, read_at: now, kb_at: now }
+        Self { tx, back, page: Shot::Overview, width: 1320.0, cfg, cfg_dirty: false, autostart: sys::autostart(), ghub: sys::ghub(), kb: None, mouse: None, mem: None, draft: None, head: None, err: [None, None, None], pend: [0; 3], tab: Tab::Light, layer: 0, selected: None, brush: [255, 157, 60], paint: None, keys: Default::default(), macros: vec![], cur: 0, rec: None, eq, sure: None, toast: None, preview: None, demos: Default::default(), demo_at: now, read_at: now, kb_at: now }
     }
 
     // ── Обмін ──
@@ -141,14 +149,17 @@ impl State {
         });
     }
     /// Перехід на інший ефект із тими параметрами, які клавіатура для нього пам'ятає.
-    pub fn pick_effect(&mut self, id: u8) {
-        let Some(k) = &self.kb else { return };
+    pub fn pick_effect(&mut self, id: u8) { if let Some(l) = self.light_of(id) { self.set_light(l); } }
+    /// Як світитиметься клавіатура з цим ефектом.
+    pub fn light_of(&self, id: u8) -> Option<KeyboardLight> {
+        let k = self.kb.as_ref()?;
+        if k.light.effect == id { return Some(self.preview.as_ref().unwrap_or(&k.light).clone()); }
         let mut l = KeyboardLight { effect: id, ..k.light.clone() };
         match k.effects.get(id as usize) {
             Some(p) if id > 0 => { (l.brightness, l.speed, l.slot, l.reverse) = (p.brightness, p.speed, p.slot, p.reverse); if p.slot < RAINBOW { l.color = k.palette[id as usize][p.slot as usize]; } }
             _ => if l.brightness == 0 { l.brightness = 9 },
         }
-        self.set_light(l);
+        Some(l)
     }
     pub fn paint_key(&mut self, id: u8) { if let Some(k) = &self.kb && KEYS.iter().any(|x| x.id == id) { let b = self.brush; self.paint.get_or_insert_with(|| k.colors.clone()).insert(id, b); } }
     pub fn save_paint(&mut self) {
@@ -231,8 +242,7 @@ impl State {
         if let Some(k) = &self.kb {
             let mut l = self.preview.as_ref().unwrap_or(&k.light).clone();
             if self.paint.is_some() { if l.effect != PER_KEY { l.brightness = 9; } l.effect = PER_KEY; }
-            let s = l.strip;
-            set(&mut sc.light, effects::Light { effect: l.effect, brightness: l.brightness, speed: l.speed, slot: l.slot, reverse: l.reverse, color: vec(l.color), strip: effects::Strip { mode: s.mode, color: s.color as usize, brightness: s.brightness, speed: s.speed } }, &mut dirty);
+            set(&mut sc.light, shine(&l), &mut dirty);
             set(&mut sc.colors, self.paint.as_ref().unwrap_or(&k.colors).iter().map(|(i, c)| (*i, vec(*c))).collect(), &mut dirty);
         }
         let on_keys = self.page == Shot::Keyboard && self.tab == Tab::Keys;

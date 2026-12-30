@@ -90,9 +90,9 @@ pub fn rgb(h: &str) -> Vec3 {
 }
 
 pub const STRIP_COLORS: [&str; 7] = ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff", "#ffffff"];
-pub const MOUSE_LOOKS: [(&str, &str, &str); 5] = [("black", "Чорна", "#1b1c1f"), ("white", "Біла", "#e6e7ea"), ("blue", "Синя", "#2f62c9"), ("lilac", "Бузкова", "#c3b1e4"), ("mint", "М'ятна", "#a9dccb")];
+pub const MOUSE_LOOKS: [(&str, &str, &str); 5] = [("black", "Чорна", "#17181a"), ("white", "Біла", "#e6e7ea"), ("blue", "Синя", "#2f62c9"), ("lilac", "Бузкова", "#c3b1e4"), ("mint", "М'ятна", "#a9dccb")];
 /// Назва й кольори корпусу, тканини, акцентів.
-pub const HEAD_LOOKS: [(&str, &str, [&str; 3]); 3] = [("black", "Чорні", ["#202125", "#2b2c31", "#3a3c42"]), ("white", "Білі", ["#e4e2df", "#c4c0bb", "#22b8a6"]), ("lilac", "Бузкові", ["#c3b5e2", "#aa9bcd", "#7ad0e0"])];
+pub const HEAD_LOOKS: [(&str, &str, [&str; 3]); 3] = [("black", "Чорні", ["#202125", "#2b2c31", "#6353d6"]), ("white", "Білі", ["#eceae7", "#aeadac", "#1fb596"]), ("lilac", "Бузкові", ["#b3b6e0", "#9a9dcc", "#f0764a"])];
 
 /// Номери клавіш для кнопок «залити групу».
 pub fn groups() -> [(&'static str, Vec<u8>); 7] {
